@@ -4,10 +4,12 @@
  * 全书查找替换面板。
  *
  * 交互分两步（对齐需求里的「先预览、二次确认」）：
- *   1. 输入查找词 → 预览：哪些章节命中、各命中多少次、上下文片段；
- *   2. 填新词 → 点「替换全部」→ 再点「确认替换」→ 调后端原子替换并提示
- *      「共替换 N 处，涉及 M 章」。
+ *   1. 输入查找词 → 预览：哪些章节（正文 / 标题）、大纲、设定集命中，各命中多少次；
+ *   2. 填新词 → 点「替换全部」→ 再点「确认替换」→ 调后端原子替换并提示后端 message。
  * 后端接口：POST /api/books/[id]/find-replace（mode: preview / replace + confirm）。
+ *
+ * 作用范围（批次 AQ）：正文、章节标题、大纲 title/summary、设定集 title/content/aliases。
+ * 新区块字段全部可选，旧响应（只有正文）也能正常渲染。
  */
 
 import { useState } from 'react';
@@ -25,11 +27,44 @@ type PreviewChapter = {
   snippets: Snippet[];
 };
 
+type ChapterTitleHit = {
+  chapterId: number;
+  seq: number | null;
+  title: string;
+  matches: number;
+};
+
+type OutlineHit = {
+  outlineId: number;
+  seq: number | null;
+  title: string;
+  titleMatches: number;
+  summaryMatches: number;
+  matches: number;
+};
+
+type BibleHit = {
+  bibleId: number;
+  title: string;
+  titleMatches: number;
+  contentMatches: number;
+  aliasMatches: number;
+  matches: number;
+};
+
 type PreviewResult = {
   query: string;
   totalMatches: number;
   chapterCount: number;
   chapters: PreviewChapter[];
+  /** 以下为批次 AQ 新增范围，全部可选（兼容旧响应）。 */
+  chapterTitleMatches?: number;
+  chapterTitles?: ChapterTitleHit[];
+  outlineMatches?: number;
+  outlines?: OutlineHit[];
+  bibleMatches?: number;
+  bible?: BibleHit[];
+  grandTotal?: number;
 };
 
 type ReplaceResult = {
@@ -68,6 +103,14 @@ export default function FindReplacePage() {
 
   const busy = pending !== null;
   const canSearch = query !== '' && !busy;
+
+  // 新字段全部可选：旧响应没有它们时按 0 处理。
+  const bodyMatches = preview?.totalMatches ?? 0;
+  const titleMatches = preview?.chapterTitleMatches ?? 0;
+  const outlineMatches = preview?.outlineMatches ?? 0;
+  const bibleMatches = preview?.bibleMatches ?? 0;
+  const grandTotal = preview?.grandTotal ?? bodyMatches;
+  const noHits = grandTotal === 0;
 
   async function post(body: Record<string, unknown>): Promise<unknown> {
     const response = await fetch(`/api/books/${bookId}/find-replace`, {
@@ -175,45 +218,105 @@ export default function FindReplacePage() {
       {preview !== null ? (
         <div className="find-replace-preview">
           <p className="find-replace-summary">
-            「{displayWord(preview.query)}」共命中 {preview.totalMatches} 处，涉及{' '}
-            {preview.chapterCount} 章
+            「{displayWord(preview.query)}」共命中 {grandTotal} 处
+            {bodyMatches > 0 ? (
+              <>
+                {' '}
+                正文 {bodyMatches} 处（{preview.chapterCount} 章）
+              </>
+            ) : null}
+            {titleMatches > 0 ? <> 章节标题 {titleMatches} 处</> : null}
+            {outlineMatches > 0 ? <> 大纲 {outlineMatches} 处</> : null}
+            {bibleMatches > 0 ? <> 设定 {bibleMatches} 处</> : null}
           </p>
 
-          {preview.totalMatches === 0 ? (
+          {noHits ? (
             <p className="find-replace-empty">全书没有找到「{displayWord(preview.query)}」。</p>
           ) : (
-            <ul className="find-replace-list">
-              {preview.chapters.map((chapter) => (
-                <li className="find-replace-chapter" key={chapter.chapterId}>
-                  <div className="find-replace-chapter-head">
-                    <strong>
-                      {chapter.seq === null
-                        ? chapter.title
-                        : `第 ${chapter.seq} 章 ${chapter.title}`}
-                    </strong>
-                    <span className="badge">{chapter.matches} 处</span>
-                  </div>
-                  <ul className="find-replace-snippets">
-                    {chapter.snippets.map((snippet, index) => (
-                      <li className="find-replace-snippet" key={`${chapter.chapterId}-${index}`}>
-                        {snippet.before}
-                        <mark>{snippet.match}</mark>
-                        {snippet.after}
-                      </li>
-                    ))}
-                  </ul>
-                </li>
-              ))}
-            </ul>
+            <>
+              {(preview.chapters ?? []).length > 0 ? (
+                <ul className="find-replace-list">
+                  {(preview.chapters ?? []).map((chapter) => (
+                    <li className="find-replace-chapter" key={chapter.chapterId}>
+                      <div className="find-replace-chapter-head">
+                        <strong>
+                          {chapter.seq === null
+                            ? chapter.title
+                            : `第 ${chapter.seq} 章 ${chapter.title}`}
+                        </strong>
+                        <span className="badge">{chapter.matches} 处</span>
+                      </div>
+                      <ul className="find-replace-snippets">
+                        {chapter.snippets.map((snippet, index) => (
+                          <li className="find-replace-snippet" key={`${chapter.chapterId}-${index}`}>
+                            {snippet.before}
+                            <mark>{snippet.match}</mark>
+                            {snippet.after}
+                          </li>
+                        ))}
+                      </ul>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {titleMatches > 0 ? (
+                <ul className="find-replace-list">
+                  {(preview.chapterTitles ?? []).map((hit) => (
+                    <li className="find-replace-chapter" key={`title-${hit.chapterId}`}>
+                      <div className="find-replace-chapter-head">
+                        <strong>
+                          {hit.seq === null ? hit.title : `第 ${hit.seq} 章 ${hit.title}`}
+                        </strong>
+                        <span className="badge">{hit.matches} 处</span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {outlineMatches > 0 ? (
+                <ul className="find-replace-list">
+                  {(preview.outlines ?? []).map((hit) => (
+                    <li className="find-replace-chapter" key={`outline-${hit.outlineId}`}>
+                      <div className="find-replace-chapter-head">
+                        <strong>
+                          {hit.seq === null ? hit.title : `第 ${hit.seq} 条 ${hit.title}`}
+                        </strong>
+                        <span className="badge">
+                          （标题 {hit.titleMatches} 处、摘要 {hit.summaryMatches} 处）
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+
+              {bibleMatches > 0 ? (
+                <ul className="find-replace-list">
+                  {(preview.bible ?? []).map((hit) => (
+                    <li className="find-replace-chapter" key={`bible-${hit.bibleId}`}>
+                      <div className="find-replace-chapter-head">
+                        <strong>{hit.title}</strong>
+                        <span className="badge">
+                          （标题 {hit.titleMatches} 处、别名 {hit.aliasMatches} 处、内容{' '}
+                          {hit.contentMatches} 处）
+                        </span>
+                      </div>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </>
           )}
 
-          {preview.totalMatches > 0 ? (
+          {!noHits ? (
             confirming ? (
               <div className="find-replace-confirm">
                 <p>
                   确认把「{displayWord(preview.query)}」替换为「{displayWord(replacement)}」？共{' '}
-                  {preview.totalMatches} 处、涉及 {preview.chapterCount} 章，替换会为每章保存一条
-                  历史版本。
+                  {grandTotal} 处（正文 {bodyMatches} 处 / 章节标题 {titleMatches} 处 / 大纲{' '}
+                  {outlineMatches} 处 / 设定 {bibleMatches} 处），正文替换会为每章保存一条历史版本。
                 </p>
                 <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
                   <button
@@ -247,7 +350,7 @@ export default function FindReplacePage() {
                   setConfirming(true);
                 }}
               >
-                替换全部（{preview.totalMatches} 处）
+                替换全部（{grandTotal} 处）
               </button>
             )
           ) : null}
