@@ -658,6 +658,15 @@ code {
   line-height: 1.5;
 }
 
+.volume-heading {
+  margin: 10px 0 2px;
+  font-size: 12px;
+  font-weight: 600;
+  color: #6b7280;
+  letter-spacing: 0.02em;
+  list-style: none;
+}
+
 .chapter-item {
   display: block;
   width: 100%;

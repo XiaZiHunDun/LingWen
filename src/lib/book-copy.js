@@ -167,6 +167,7 @@ export function duplicateBook(bookId) {
         content: typeof chapter.content === 'string' ? chapter.content : null,
         summary: chapter.summary ?? null,
         status: chapter.status ?? null,
+        volume: typeof chapter.volume === 'string' ? chapter.volume : null,
         wordCount: countWords(content),
       });
     }

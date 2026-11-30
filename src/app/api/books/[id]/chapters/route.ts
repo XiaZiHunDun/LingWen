@@ -9,6 +9,17 @@ function optionalString(value: unknown): string | null {
   return typeof value === 'string' ? value : null;
 }
 
+/**
+ * 卷名归一：仅字符串去首尾空白；空串 / 非字符串一律按 null（无卷）处理。
+ * @param value 请求体里的原始值
+ * @returns 归一后的卷名或 null
+ */
+function normalizeVolume(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 /** 可选的有限数字字段：非有限数 / 非数字 / NaN 一律按 null 处理。 */
 function optionalNumber(value: unknown): number | null {
   return typeof value === 'number' && Number.isFinite(value) ? value : null;
@@ -100,6 +111,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       content,
       // 新建章节默认草稿；客户端传了合法状态则沿用，非法值同样回落到 'draft'。
       status: normalizeChapterStatus(body.status) ?? 'draft',
+      // 所属卷：自由文本，仅 trim；空串 / 非字符串按 null（无卷）处理。
+      volume: normalizeVolume(body.volume),
     });
 
     if (created === undefined) {

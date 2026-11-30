@@ -455,7 +455,7 @@ export function listOutlines(bookId) {
  * created_at / updated_at 用 datetime('now')。
  * @param {{ bookId: number, outlineId?: number|null, seq?: number|null, title?: string|null,
  *   content?: string|null, summary?: string|null, status?: string|null,
- *   wordCount?: number|null }} input
+ *   volume?: string|null, wordCount?: number|null }} input
  * @returns {Record<string, unknown>} 新建的 camelCase 行
  */
 export function createChapter({
@@ -466,6 +466,7 @@ export function createChapter({
   content = null,
   summary = null,
   status = null,
+  volume = null,
   wordCount = null,
 }) {
   const db = getDb();
@@ -473,11 +474,11 @@ export function createChapter({
   const info = db
     .prepare(
       `INSERT INTO chapters
-         (book_id, outline_id, seq, title, content, summary, status, word_count,
+         (book_id, outline_id, seq, title, content, summary, status, volume, word_count,
           created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     )
-    .run(bookId, outlineId, seq, title, content, summary, status, words);
+    .run(bookId, outlineId, seq, title, content, summary, status, volume, words);
   return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(info.lastInsertRowid));
 }
 
@@ -558,12 +559,12 @@ export function getChapter(id) {
 
 /**
  * 局部更新章节：只更新 patch 中出现的
- * outlineId / seq / title / content / summary / status / wordCount，
+ * outlineId / seq / title / content / summary / status / volume / wordCount，
  * 并始终刷新 updated_at = datetime('now')。
  * @param {number} id
  * @param {{ outlineId?: number|null, seq?: number|null, title?: string|null,
  *   content?: string|null, summary?: string|null, status?: string|null,
- *   wordCount?: number|null }} patch
+ *   volume?: string|null, wordCount?: number|null }} patch
  * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行
  */
 export function updateChapter(id, patch) {
@@ -575,6 +576,7 @@ export function updateChapter(id, patch) {
     'content',
     'summary',
     'status',
+    'volume',
     'wordCount',
   ]);
   const assignments = columns.map((column) => `${column} = ?`);

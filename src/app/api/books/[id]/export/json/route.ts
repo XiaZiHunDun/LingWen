@@ -77,6 +77,7 @@ function toChapterItem(row: Row): Row {
     wordCount: nullableNumber(row.wordCount),
     summary: nullableString(row.summary),
     status: nullableString(row.status),
+    volume: nullableString(row.volume),
   };
 }
 

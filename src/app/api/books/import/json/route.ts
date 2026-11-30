@@ -49,6 +49,13 @@ function nullableInteger(value: unknown): number | null {
   return parsed === null ? null : Math.trunc(parsed);
 }
 
+/** 卷名（自由文本）：字符串 trim 后为空则 null；非字符串一律 null。 */
+function nullableVolume(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
 /** 数字 id 的字符串化键（用于新旧 outline id 映射）。 */
 function idKey(value: unknown): string | null {
   if (typeof value === 'number' && Number.isFinite(value)) return String(value);
@@ -116,9 +123,9 @@ export async function POST(req: Request) {
     // 直接 prepared INSERT：保证 word_count 按快照值 / countWords 精确落库。
     const insertChapter = db.prepare(
       `INSERT INTO chapters
-         (book_id, outline_id, seq, title, content, word_count, summary, status,
+         (book_id, outline_id, seq, title, content, word_count, summary, status, volume,
           created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     );
 
     const runImport = db.transaction(() => {
@@ -182,6 +189,7 @@ export async function POST(req: Request) {
           wordCount,
           nullableString(row.summary),
           nullableString(row.status),
+          nullableVolume(row.volume),
         );
       }
 

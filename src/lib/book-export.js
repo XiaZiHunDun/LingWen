@@ -255,9 +255,23 @@ export function buildBookExport({ book, chapters, outlines, bible } = {}, format
     if (summary !== '') header.push(`> 简介：${summary}`);
     blocks.push(header.join('\n'));
 
+    // 全书是否任一章有卷：有卷时章节标题由 `##` 降为 `###`，无卷时保持原样（逐字节兼容）。
+    const hasAnyVolume = list.some((chapter) => {
+      const row = chapter !== null && typeof chapter === 'object' ? chapter : {};
+      return inlineText(row.volume) !== '';
+    });
+    // 上一章归一后的卷名（'' 表示无卷）；卷变化时在章块之前插入卷标题块。
+    let previousVolume = '';
     list.forEach((chapter, index) => {
       const row = chapter !== null && typeof chapter === 'object' ? chapter : {};
-      const heading = `## 第 ${chapterSeq(row.seq, index)} 章 ${titleOr(row.title, '未命名')}`;
+      const volume = inlineText(row.volume);
+      if (volume !== '' && volume !== previousVolume) {
+        // 卷名走 escapeMarkdownBody，防止行首 # / - / > 等结构注入。
+        blocks.push(`## ${escapeMarkdownBody(volume)}`);
+      }
+      previousVolume = volume;
+      const marker = hasAnyVolume ? '###' : '##';
+      const heading = `${marker} 第 ${chapterSeq(row.seq, index)} 章 ${titleOr(row.title, '未命名')}`;
       const content = text(row.content);
       // 正文必须转义，避免正文里的 `# 开头` 被渲染成标题。
       blocks.push(content === '' ? heading : `${heading}\n\n${escapeMarkdownBody(content)}`);
@@ -285,8 +299,15 @@ export function buildBookExport({ book, chapters, outlines, bible } = {}, format
   } else {
     blocks.push(title);
 
+    // 卷变化（有卷且与上一章归一后的卷名不同）时，在章块之前插入单独一行卷名。
+    let previousVolume = '';
     list.forEach((chapter, index) => {
       const row = chapter !== null && typeof chapter === 'object' ? chapter : {};
+      const volume = inlineText(row.volume);
+      if (volume !== '' && volume !== previousVolume) {
+        blocks.push(volume);
+      }
+      previousVolume = volume;
       const heading = `第 ${chapterSeq(row.seq, index)} 章 ${titleOr(row.title, '未命名')}`;
       const content = text(row.content);
       // txt 保持原文，不做任何转义。

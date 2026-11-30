@@ -12,7 +12,7 @@
  *      chapter_revisions，子表通过 book_id 外键 ON DELETE CASCADE 随书清理；
  *      chapter_revisions 通过 chapter_id 外键随章节清理。
  *   6. 列级迁移：migrate() 在建表之后用 PRAGMA table_info 检查缺列并 ALTER TABLE
- *      补列（如 bible.aliases），保证老库升级不丢数据、重复执行无副作用。
+ *      补列（如 bible.aliases、chapters.volume），保证老库升级不丢数据、重复执行无副作用。
  */
 
 import { mkdirSync } from 'node:fs';
@@ -30,7 +30,7 @@ const MEMORY = ':memory:';
  *   books             —— 书籍主表
  *   bible             —— 设定集（分类条目，aliases 为别名 JSON 数组字符串）
  *   outlines          —— 大纲
- *   chapters          —— 章节（含字数与摘要）
+ *   chapters          —— 章节（含字数、摘要、状态与所属卷 volume）
  *   llm_logs          —— 大模型调用日志
  *   chapter_revisions —— 章节版本快照（正文历史）
  */
@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS chapters (
   word_count  INTEGER DEFAULT 0,
   summary     TEXT,
   status      TEXT,
+  volume      TEXT,
   created_at  TEXT,
   updated_at  TEXT
 );
@@ -189,6 +190,8 @@ function migrate(db) {
   db.exec(SCHEMA);
   // bible.aliases：设定集别名（JSON 数组字符串），老库在此自动补列。
   ensureColumn(db, 'bible', 'aliases', 'TEXT');
+  // chapters.volume：自由文本卷名（如「第一卷 风起」），老库在此自动补列。
+  ensureColumn(db, 'chapters', 'volume', 'TEXT');
 }
 
 /**

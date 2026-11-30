@@ -11,7 +11,7 @@ import {
 import { countWords } from '@/lib/wordcount.js';
 
 /** PATCH 允许写入的字段白名单（其余字段一律忽略）；status 单独校验后写入。 */
-const PATCH_FIELDS = ['title', 'content', 'summary', 'outlineId', 'seq'] as const;
+const PATCH_FIELDS = ['title', 'content', 'summary', 'outlineId', 'seq', 'volume'] as const;
 
 /** 每个章节保留的历史版本条数。 */
 const KEEP_REVISIONS = 20;
@@ -21,6 +21,19 @@ function parseId(raw: string): number | null {
   const value = Number(raw);
   if (!Number.isFinite(value) || !Number.isInteger(value)) return null;
   return value;
+}
+
+/**
+ * 卷名归一：仅字符串去首尾空白；空串 / 非字符串一律按 null（无卷）处理。
+ * 注意与 title / content 的「非字符串即 null」不同——字符串必须 trim，
+ * 否则「  第一卷  」这类值会带首尾空白落库。
+ * @param value 请求体里的原始值
+ * @returns 归一后的卷名或 null
+ */
+function normalizeVolume(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
 }
 
 /** 可选的有限数字字段：非有限数 / 非数字 / NaN 一律按 null 处理。 */
@@ -71,7 +84,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
-    // 只挑白名单字段：数值字段走有限数校验，其余按字符串归一。
+    // 只挑白名单字段：数值字段走有限数校验，volume 走 trim 归一，其余按字符串归一。
     const patch: {
       title?: string | null;
       content?: string | null;
@@ -79,6 +92,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       status?: string | null;
       outlineId?: number | null;
       seq?: number | null;
+      volume?: string | null;
       wordCount?: number;
     } = {};
 
@@ -87,6 +101,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       const raw = body[field];
       if (field === 'outlineId' || field === 'seq') {
         patch[field] = optionalNumber(raw);
+      } else if (field === 'volume') {
+        // 未传则完全不动；传了空串 / null 表示清除卷归属。
+        patch.volume = normalizeVolume(raw);
       } else {
         patch[field] = typeof raw === 'string' ? raw : null;
       }

@@ -68,99 +68,11 @@ export function escapeXmlText(value) {
     .replace(/'/gu, '&apos;');
 }
 
-/** CRC32 查表（多项式 0xEDB88320，只建一次）。 */
-const CRC32_TABLE = (() => {
-  const table = new Uint32Array(256);
-  for (let i = 0; i < 256; i += 1) {
-    let c = i;
-    for (let k = 0; k < 8; k += 1) {
-      c = (c & 1) === 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
-    }
-    table[i] = c >>> 0;
-  }
-  return table;
-})();
+// ZIP（stored 写入 + CRC32）抽到 src/lib/zip-store.js，docx / epub 共用同一实现；
+// crc32 仍从本模块对外导出（既有单测的导入路径不变）。
+import { buildStoredZip } from './zip-store.js';
 
-/**
- * 手写 CRC32（与 node:zlib 的 crc32 结果一致）。
- * @param {Buffer} buf
- * @returns {number} 无符号 32 位整数
- */
-export function crc32(buf) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < buf.length; i += 1) {
-    crc = CRC32_TABLE[(crc ^ buf[i]) & 0xff] ^ (crc >>> 8);
-  }
-  return (crc ^ 0xffffffff) >>> 0;
-}
-
-/**
- * 拼一个 stored（不压缩）ZIP。
- * @param {{ name: string, data: string }[]} entries 条目名（ASCII）与文本内容
- * @returns {Buffer}
- */
-function buildZip(entries) {
-  /** @type {Buffer[]} */
-  const chunks = [];
-  /** @type {Buffer[]} */
-  const directory = [];
-  let offset = 0;
-
-  for (const entry of entries) {
-    const name = Buffer.from(entry.name, 'ascii');
-    const data = Buffer.from(entry.data, 'utf8');
-    const crc = crc32(data);
-
-    const local = Buffer.alloc(30);
-    local.writeUInt32LE(0x04034b50, 0); // local file header 签名
-    local.writeUInt16LE(20, 4); // version needed
-    local.writeUInt16LE(0, 6); // flags
-    local.writeUInt16LE(0, 8); // method = 0（stored）
-    local.writeUInt16LE(0, 10); // 时间固定 0
-    local.writeUInt16LE(0, 12); // 日期固定 0
-    local.writeUInt32LE(crc, 14);
-    local.writeUInt32LE(data.length, 18); // compressed size
-    local.writeUInt32LE(data.length, 22); // uncompressed size
-    local.writeUInt16LE(name.length, 26);
-    local.writeUInt16LE(0, 28); // extra length
-    chunks.push(local, name, data);
-
-    const central = Buffer.alloc(46);
-    central.writeUInt32LE(0x02014b50, 0); // central directory 签名
-    central.writeUInt16LE(20, 4); // version made by
-    central.writeUInt16LE(20, 6); // version needed
-    central.writeUInt16LE(0, 8); // flags
-    central.writeUInt16LE(0, 10); // method = 0
-    central.writeUInt16LE(0, 12); // 时间固定 0
-    central.writeUInt16LE(0, 14); // 日期固定 0
-    central.writeUInt32LE(crc, 16);
-    central.writeUInt32LE(data.length, 20);
-    central.writeUInt32LE(data.length, 24);
-    central.writeUInt16LE(name.length, 28);
-    central.writeUInt16LE(0, 30); // extra length
-    central.writeUInt16LE(0, 32); // comment length
-    central.writeUInt16LE(0, 34); // disk number start
-    central.writeUInt16LE(0, 36); // internal attrs
-    central.writeUInt32LE(0, 38); // external attrs
-    central.writeUInt32LE(offset, 42); // local header 偏移
-    directory.push(central, name);
-
-    offset += local.length + name.length + data.length;
-  }
-
-  const centralBuffer = Buffer.concat(directory);
-  const eocd = Buffer.alloc(22);
-  eocd.writeUInt32LE(0x06054b50, 0); // EOCD 签名
-  eocd.writeUInt16LE(0, 4); // 当前磁盘号
-  eocd.writeUInt16LE(0, 6); // central directory 起始磁盘号
-  eocd.writeUInt16LE(entries.length, 8); // 本磁盘条目数
-  eocd.writeUInt16LE(entries.length, 10); // 总条目数
-  eocd.writeUInt32LE(centralBuffer.length, 12); // central directory 大小
-  eocd.writeUInt32LE(offset, 16); // central directory 偏移
-  eocd.writeUInt16LE(0, 20); // comment 长度
-
-  return Buffer.concat([...chunks, centralBuffer, eocd]);
-}
+export { crc32 } from './zip-store.js';
 
 /**
  * 一个文本 run。sz 单位为半磅（44 → 22 磅）。
@@ -220,10 +132,18 @@ function buildDocumentXml({ book, chapters, outlines, bible } = {}, options = {}
   if (summary !== '') body.push(paragraph(`简介：${summary}`));
 
   let wordCount = 0;
+  // 上一章归一后的卷名（换行 / 连续空白压成单个空格；空串表示无卷）。
+  let previousVolume = '';
   list.forEach((chapter, index) => {
     const row = chapter !== null && typeof chapter === 'object' ? chapter : {};
     wordCount += countWords(row.content);
     const seq = chapterSeq(row.seq, index);
+    const volume = typeof row.volume === 'string' ? row.volume.replace(/\s+/gu, ' ').trim() : '';
+    // 有卷且与上一章不同 → 在章标题前插入卷标题段落（无卷时 document.xml 与旧版逐字节一致）。
+    if (volume !== '' && volume !== previousVolume) {
+      body.push(paragraph(volume, { bold: true, size: 36 }));
+    }
+    previousVolume = volume;
     body.push(paragraph(`第 ${seq} 章 ${titleOr(row.title, '未命名')}`, { bold: true, size: 32 }));
 
     // 正文按 \n 拆行，一行一段；空行也输出空段落。
@@ -285,7 +205,7 @@ export function buildBookDocx({ book, chapters, outlines, bible } = {}, options 
   );
   const title = titleOr(source.title, '未命名');
 
-  const buffer = buildZip([
+  const buffer = buildStoredZip([
     { name: '[Content_Types].xml', data: CONTENT_TYPES_XML },
     { name: '_rels/.rels', data: ROOT_RELS_XML },
     { name: 'word/document.xml', data: xml },

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
@@ -35,6 +35,8 @@ interface Chapter {
   seq: number | null;
   title: string;
   content: string | null;
+  /** 所属卷：自由文本，null 表示未分卷。 */
+  volume?: string | null;
   wordCount: number | null;
   /** 章节摘要：接口返回，未生成时为 null。 */
   summary: string | null;
@@ -333,6 +335,7 @@ export default function BookDetailPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
+  const [editVolume, setEditVolume] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
@@ -343,7 +346,11 @@ export default function BookDetailPage() {
   const [reloadKey, setReloadKey] = useState(0);
   const noticeTimer = useRef<number | null>(null);
   // 章节保存：已保存基线、已同步章节 id、自动保存计时器、串行保存队列、自动保存文案。
-  const savedChapterRef = useRef<{ title: string; content: string }>({ title: '', content: '' });
+  const savedChapterRef = useRef<{ title: string; content: string; volume: string }>({
+    title: '',
+    content: '',
+    volume: '',
+  });
   const syncedChapterIdRef = useRef<number | null>(null);
   const autoSaveTimer = useRef<number | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
@@ -663,7 +670,9 @@ export default function BookDetailPage() {
   // 未保存修改：标题或正文与「已保存基线」不一致。
   const isDirty =
     selectedId !== null &&
-    (editTitle !== savedChapterRef.current.title || editContent !== savedChapterRef.current.content);
+    (editTitle !== savedChapterRef.current.title ||
+      editContent !== savedChapterRef.current.content ||
+      editVolume !== savedChapterRef.current.volume);
   const autoSaveText =
     autoSave.status === 'saving'
       ? '自动保存中…'
@@ -740,9 +749,10 @@ export default function BookDetailPage() {
   useEffect(() => {
     if (selectedChapter === null) {
       syncedChapterIdRef.current = null;
-      savedChapterRef.current = { title: '', content: '' };
+      savedChapterRef.current = { title: '', content: '', volume: '' };
       setEditTitle('');
       setEditContent('');
+      setEditVolume('');
       return;
     }
     if (syncedChapterIdRef.current === selectedChapter.id) return;
@@ -750,8 +760,10 @@ export default function BookDetailPage() {
     savedChapterRef.current = {
       title: selectedChapter.title,
       content: selectedChapter.content ?? '',
+      volume: selectedChapter.volume ?? '',
     };
     setEditTitle(selectedChapter.title);
+    setEditVolume(selectedChapter.volume ?? '');
     setEditContent(selectedChapter.content ?? '');
   }, [selectedChapter]);
 
@@ -803,6 +815,7 @@ export default function BookDetailPage() {
       if (chapterId === null) return;
       const title = editTitle;
       const content = editContent;
+      const volume = editVolume;
 
       const run = async (): Promise<void> => {
         setSaveState('saving');
@@ -816,7 +829,7 @@ export default function BookDetailPage() {
           const res = await fetch(`/api/chapters/${chapterId}`, {
             method: 'PATCH',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title, content }),
+            body: JSON.stringify({ title, content, volume }),
           });
           if (!res.ok) throw new Error(await readErrorMessage(res));
           setSaveState('saved');
@@ -824,7 +837,7 @@ export default function BookDetailPage() {
           setLastSavedAt(formatClockTime(new Date()));
           await refreshChapters();
           if (selectedIdRef.current !== chapterId) return;
-          savedChapterRef.current = { title, content };
+          savedChapterRef.current = { title, content, volume };
           if (silent) {
             setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
           } else {
@@ -847,14 +860,20 @@ export default function BookDetailPage() {
       saveQueueRef.current = saveQueueRef.current.then(run, run);
       await saveQueueRef.current;
     },
-    [editContent, editTitle, refreshChapters, selectedId, showNotice],
+    [editContent, editTitle, editVolume, refreshChapters, selectedId, showNotice],
   );
 
   /** 自动保存：编辑停顿 1.5s 后静默保存；仅在选中章节且内容与基线不一致时触发。 */
   useEffect(() => {
     if (selectedId === null) return undefined;
     const baseline = savedChapterRef.current;
-    if (editTitle === baseline.title && editContent === baseline.content) return undefined;
+    if (
+      editTitle === baseline.title &&
+      editContent === baseline.content &&
+      editVolume === baseline.volume
+    ) {
+      return undefined;
+    }
     if (autoSaveTimer.current !== null) window.clearTimeout(autoSaveTimer.current);
     autoSaveTimer.current = window.setTimeout(() => {
       autoSaveTimer.current = null;
@@ -866,7 +885,7 @@ export default function BookDetailPage() {
         autoSaveTimer.current = null;
       }
     };
-  }, [editContent, editTitle, saveChapter, selectedId]);
+  }, [editContent, editTitle, editVolume, saveChapter, selectedId]);
 
   /** 切换章节：清掉自动保存 timer 并重置自动保存文案。 */
   useEffect(() => {
@@ -1101,6 +1120,7 @@ export default function BookDetailPage() {
           title: normalizeTitle(row.title),
           summary: row.summary,
           outlineId: row.id,
+          volume: editVolume.trim() === '' ? null : editVolume.trim(),
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
@@ -1128,7 +1148,7 @@ export default function BookDetailPage() {
       const res = await fetch(`/api/books/${bookId}/chapters`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ title: '新章节' }),
+        body: JSON.stringify({ title: '新章节', volume: editVolume.trim() === '' ? null : editVolume.trim() }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
       const data = (await res.json()) as { chapter?: Chapter };
@@ -1283,9 +1303,11 @@ export default function BookDetailPage() {
           if (target !== undefined) {
             const title = target.title;
             const content = target.content ?? '';
-            savedChapterRef.current = { title, content };
+            const volume = target.volume ?? '';
+            savedChapterRef.current = { title, content, volume };
             setEditTitle(title);
             setEditContent(content);
+            setEditVolume(volume);
             setSaveState('saved');
             setAutoSave({ status: 'idle' });
           }
@@ -1470,7 +1492,7 @@ export default function BookDetailPage() {
         setSelectedId(null);
         setEditTitle('');
         setEditContent('');
-        savedChapterRef.current = { title: '', content: '' };
+        savedChapterRef.current = { title: '', content: '', volume: '' };
         syncedChapterIdRef.current = null;
       }
       setSelectedChapterIds(new Set());
@@ -1532,7 +1554,7 @@ export default function BookDetailPage() {
         setSelectedId(null);
         setEditTitle('');
         setEditContent('');
-        savedChapterRef.current = { title: '', content: '' };
+        savedChapterRef.current = { title: '', content: '', volume: '' };
         syncedChapterIdRef.current = null;
       }
       await refreshChapters();
@@ -1761,6 +1783,7 @@ export default function BookDetailPage() {
       savedChapterRef.current = {
         title: detail.chapter.title,
         content: detail.chapter.content ?? '',
+        volume: detail.chapter.volume ?? '',
       };
       setEditTitle(detail.chapter.title);
       setEditContent(detail.chapter.content ?? '');
@@ -1891,7 +1914,7 @@ export default function BookDetailPage() {
       if (selectedIdRef.current !== chapterId) return;
       const savedContent = data.chapter.content ?? nextContent;
       setEditContent(savedContent);
-      savedChapterRef.current = { title: data.chapter.title, content: savedContent };
+      savedChapterRef.current = { title: data.chapter.title, content: savedContent, volume: data.chapter.volume ?? '' };
       setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
       setPolishOutput(savedContent);
       setPolishApplied(true);
@@ -1994,7 +2017,7 @@ export default function BookDetailPage() {
       const nextContent = data.chapter.content ?? '';
       setEditTitle(nextTitle);
       setEditContent(nextContent);
-      savedChapterRef.current = { title: nextTitle, content: nextContent };
+      savedChapterRef.current = { title: nextTitle, content: nextContent, volume: data.chapter.volume ?? '' };
       setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
       setRevisionPreview(null);
       setRevisionCompare(false);
@@ -2515,6 +2538,14 @@ export default function BookDetailPage() {
           >
             导出 Word
           </a>
+          <a
+            className="btn btn-ghost"
+            href={`/api/books/${bookId}/export?format=epub${exportAppendixQuery}`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            导出 EPUB
+          </a>
           <a className="btn btn-ghost" href={`/api/books/${bookId}/export/json`} download>
             导出 JSON
           </a>
@@ -3000,6 +3031,12 @@ export default function BookDetailPage() {
           ) : (
             <ul className="list-clean stack">
               {visibleChapters.map((item, index) => (
+                <Fragment key={item.id}>
+                  {((item.volume ?? '').trim() !== '' &&
+                    (item.volume ?? '').trim() !==
+                      (index > 0 ? (visibleChapters[index - 1].volume ?? '').trim() : '')) ? (
+                    <li className="volume-heading">{(item.volume ?? '').trim()}</li>
+                  ) : null}
                 <li key={item.id}>
                   <div
                     className={
@@ -3110,6 +3147,7 @@ export default function BookDetailPage() {
                     </div>
                   </div>
                 </li>
+                </Fragment>
               ))}
             </ul>
           )}
@@ -3190,6 +3228,16 @@ export default function BookDetailPage() {
                   className="input"
                   value={editTitle}
                   onChange={(event) => setEditTitle(event.target.value)}
+                />
+              </div>
+              <div className="field">
+                <label htmlFor="chapter-volume">所属卷</label>
+                <input
+                  id="chapter-volume"
+                  className="input"
+                  value={editVolume}
+                  placeholder="可留空，例如 第一卷"
+                  onChange={(event) => setEditVolume(event.target.value)}
                 />
               </div>
               <textarea

@@ -2,9 +2,10 @@ import { initDb } from '@/lib/db.js';
 import { getBookExport } from '@/lib/repo.js';
 import { buildBookExport } from '@/lib/book-export.js';
 import { buildBookDocx } from '@/lib/book-docx.js';
+import { buildBookEpub } from '@/lib/book-epub.js';
 
 /** 支持的导出格式。 */
-type ExportFormat = 'md' | 'txt' | 'docx';
+type ExportFormat = 'md' | 'txt' | 'docx' | 'epub';
 
 /** 解析路由段的 id：必须是有限整数，否则返回 null（调用方回 400）。 */
 function parseId(raw: string): number | null {
@@ -43,9 +44,15 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
     const searchParams = new URL(req.url).searchParams;
     const rawFormat = searchParams.get('format');
-    // docx 走二进制分支；txt 为纯文本；非法值（含未知值）一律回落到 md。
+    // docx / epub 走二进制分支；txt 为纯文本；非法值（含未知值）一律回落到 md。
     const format: ExportFormat =
-      rawFormat === 'docx' ? 'docx' : rawFormat === 'txt' ? 'txt' : 'md';
+      rawFormat === 'docx'
+        ? 'docx'
+        : rawFormat === 'epub'
+          ? 'epub'
+          : rawFormat === 'txt'
+            ? 'txt'
+            : 'md';
 
     // include=outline,bible：逗号分隔，含 outline / bible 即开启对应附录；
     // 未知值忽略，缺省（或空串）不加附录。
@@ -62,6 +69,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       outlines: aggregate.outlines,
       bible: aggregate.bible,
     };
+
+    if (format === 'epub') {
+      const { buffer, contentType, filename } = buildBookEpub(input, options);
+
+      return new Response(new Uint8Array(buffer), {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename*=UTF-8''${filename}`,
+        },
+      });
+    }
 
     if (format === 'docx') {
       const { buffer, contentType, filename } = buildBookDocx(input, options);
