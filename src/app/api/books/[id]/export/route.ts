@@ -41,16 +41,30 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       return jsonError('书籍不存在', 404);
     }
 
-    const rawFormat = new URL(req.url).searchParams.get('format');
+    const searchParams = new URL(req.url).searchParams;
+    const rawFormat = searchParams.get('format');
     // docx 走二进制分支；txt 为纯文本；非法值（含未知值）一律回落到 md。
     const format: ExportFormat =
       rawFormat === 'docx' ? 'docx' : rawFormat === 'txt' ? 'txt' : 'md';
 
+    // include=outline,bible：逗号分隔，含 outline / bible 即开启对应附录；
+    // 未知值忽略，缺省（或空串）不加附录。
+    const includeValues = (searchParams.get('include') ?? '')
+      .split(',')
+      .map((item) => item.trim());
+    const options = {
+      includeOutline: includeValues.includes('outline'),
+      includeBible: includeValues.includes('bible'),
+    };
+    const input = {
+      book: aggregate.book,
+      chapters: aggregate.chapters,
+      outlines: aggregate.outlines,
+      bible: aggregate.bible,
+    };
+
     if (format === 'docx') {
-      const { buffer, contentType, filename } = buildBookDocx({
-        book: aggregate.book,
-        chapters: aggregate.chapters,
-      });
+      const { buffer, contentType, filename } = buildBookDocx(input, options);
 
       return new Response(new Uint8Array(buffer), {
         headers: {
@@ -60,10 +74,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       });
     }
 
-    const { body, contentType, filename } = buildBookExport(
-      { book: aggregate.book, chapters: aggregate.chapters },
-      format,
-    );
+    const { body, contentType, filename } = buildBookExport(input, format, options);
 
     return new Response(body, {
       headers: {

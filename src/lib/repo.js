@@ -192,7 +192,9 @@ export function getBook(id) {
  *
  * @param {number} bookId
  * @returns {{ book: Record<string, unknown>, chapters: Array<Record<string, unknown>>,
- *   chapterCount: number, wordCount: number } | undefined} 查不到书时返回 undefined
+ *   chapterCount: number, wordCount: number,
+ *   outlines: Array<Record<string, unknown>>, bible: Array<Record<string, unknown>> } | undefined}
+ *   查不到书时返回 undefined
  */
 export function getBookExport(bookId) {
   const book = getBook(bookId);
@@ -202,7 +204,14 @@ export function getBookExport(bookId) {
   for (const chapter of chapters) {
     wordCount += countWords(chapter.content);
   }
-  return { book, chapters, chapterCount: chapters.length, wordCount };
+  return {
+    book,
+    chapters,
+    chapterCount: chapters.length,
+    wordCount,
+    outlines: listOutlines(bookId),
+    bible: listBible(bookId),
+  };
 }
 
 /**

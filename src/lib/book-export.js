@@ -4,9 +4,13 @@
  * 与单章导出（src/lib/chapter-export.js）保持同一风格与 format 口径：
  * format 只接受 'md' / 'txt'，其它值（含 undefined / null / 大小写不符）一律按 'md' 处理。
  * 章节顺序由调用方（repo.getBookExport 的 listChapters）保证为 seq ASC, id ASC。
+ *
+ * 可选附录（大纲 / 设定集）由 options.includeOutline / options.includeBible 控制，
+ * 默认都不输出——不传 options 时的输出与引入附录之前逐字节一致。
  */
 
 import { countWords } from './wordcount.js';
+import { parseAliases } from './bible-aliases.js';
 
 /** 支持的导出格式。 */
 export const BOOK_EXPORT_FORMATS = ['md', 'txt'];
@@ -32,6 +36,26 @@ function titleOr(value, fallback) {
 }
 
 /**
+ * 行内文本：非字符串按空串；换行与连续空白压成单个空格，保证「一行一条」。
+ * @param {unknown} value
+ * @returns {string}
+ */
+function inlineText(value) {
+  return text(value).replace(/\s+/gu, ' ').trim();
+}
+
+/**
+ * 行内标题：压空白后为空时给出兜底文案。
+ * @param {unknown} value
+ * @param {string} fallback
+ * @returns {string}
+ */
+function inlineOr(value, fallback) {
+  const raw = inlineText(value);
+  return raw === '' ? fallback : raw;
+}
+
+/**
  * 章节序号：优先取 seq，非法（缺失 / 非数字 / NaN / Infinity）时按数组下标 + 1 兜底。
  * @param {unknown} value
  * @param {number} index 章节在数组中的下标
@@ -49,6 +73,50 @@ function chapterSeq(value, index) {
  */
 function normalizeFormat(format) {
   return format === 'txt' ? 'txt' : 'md';
+}
+
+/**
+ * 大纲附录的条目行（不带列表前缀，md / txt / docx 共用同一文本口径）：
+ * `第 N 条 标题：摘要`（摘要为空则省略「：摘要」，符号 `：` 后的内容）。
+ * 摘要里的换行 / 连续空白压成单个空格；条目按入参顺序；
+ * 空列表返回单行「（暂无大纲）」。
+ *
+ * @param {unknown} outlines 大纲条目数组
+ * @returns {string[]} 条目文本行
+ */
+export function outlineEntryLines(outlines) {
+  const list = Array.isArray(outlines) ? outlines : [];
+  if (list.length === 0) return ['（暂无大纲）'];
+  return list.map((entry, index) => {
+    const row = entry !== null && typeof entry === 'object' ? entry : {};
+    const seq = chapterSeq(row.seq, index);
+    const heading = inlineOr(row.title, '未命名');
+    const summary = inlineText(row.summary);
+    return `第 ${seq} 条 ${heading}` + (summary === '' ? '' : `：${summary}`);
+  });
+}
+
+/**
+ * 设定集附录的条目行（不带列表前缀，口径同 {@link outlineEntryLines}）：
+ * `[分类] 标题（别名：甲、乙）：内容`。
+ * 分类为空用「未分类」；别名走 parseAliases，空则不写括号；
+ * 内容为空省略「：内容」；空列表返回单行「（暂无设定）」。
+ *
+ * @param {unknown} bible 设定集条目数组
+ * @returns {string[]} 条目文本行
+ */
+export function bibleEntryLines(bible) {
+  const list = Array.isArray(bible) ? bible : [];
+  if (list.length === 0) return ['（暂无设定）'];
+  return list.map((entry) => {
+    const row = entry !== null && typeof entry === 'object' ? entry : {};
+    const category = inlineOr(row.category, '未分类');
+    const heading = inlineOr(row.title, '未命名');
+    const aliases = parseAliases(row.aliases);
+    const aliasPart = aliases.length === 0 ? '' : `（别名：${aliases.join('、')}）`;
+    const content = inlineText(row.content);
+    return `[${category}] ${heading}${aliasPart}` + (content === '' ? '' : `：${content}`);
+  });
 }
 
 /**
@@ -89,7 +157,7 @@ function isRuleLine(rest) {
 /**
  * 把「结构性整行」字面化：围栏代码块、分割线 / setext 下划线。
  *
- * 这些行不是靠行首单个字符生效的（`---`、`===`、```），只在行首加一个反斜杠
+ * 这些行不是靠行首单个字符生效的（`---`、`===`，```），只在行首加一个反斜杠
  * 并不能完全挡住结构，所以对结构性字符逐个加反斜杠（``` → \`\`\`，
  * `---` → \-\-\-，`- - -` → \- \- \-），渲染结果仍是原文。
  * 行首原有缩进原样保留。
@@ -139,18 +207,25 @@ export function escapeMarkdownBody(content) {
  *   `## 第 N 章 标题` + 空行 + 转义后的正文；末尾 `---` 分隔的统计段。
  * - txt：纯文本、**不**转义，末尾同样附带统计段。
  * - 空正文只输出标题行。
+ * - 可选附录：正文各章之后、统计段之前，依次输出「附录：大纲」「附录：设定集」。
  * - filename 经过 encodeURIComponent，可直接放进 Content-Disposition 的 filename*=UTF-8''
  *
- * @param {{ book?: unknown, chapters?: unknown }} input 书籍与章节（章节顺序即输出顺序）
+ * @param {{ book?: unknown, chapters?: unknown, outlines?: unknown, bible?: unknown }} input
+ *   书籍与章节（章节顺序即输出顺序）、可选的大纲与设定集条目
  * @param {unknown} [format] 'md' 或 'txt'，其它值按 'md' 处理
+ * @param {{ includeOutline?: boolean, includeBible?: boolean }} [options]
+ *   仅在显式传 true 时输出对应附录（默认 false，输出与旧版逐字节一致）
  * @returns {{ body: string, contentType: string, filename: string,
  *   chapterCount: number, wordCount: number }}
  */
-export function buildBookExport({ book, chapters } = {}, format) {
+export function buildBookExport({ book, chapters, outlines, bible } = {}, format, options = {}) {
   const source = book !== null && typeof book === 'object' ? book : {};
   const list = Array.isArray(chapters) ? chapters : [];
   const normalizedFormat = normalizeFormat(format);
   const title = titleOr(source.title, '未命名');
+  const settings = options !== null && typeof options === 'object' ? options : {};
+  const includeOutline = settings.includeOutline === true;
+  const includeBible = settings.includeBible === true;
 
   let wordCount = 0;
   for (const chapter of list) {
@@ -161,8 +236,18 @@ export function buildBookExport({ book, chapters } = {}, format) {
   const stats = `共 ${list.length} 章，总字数 ${wordCount} 字。`;
   /** @type {string[]} */
   const blocks = [];
+  const isMd = normalizedFormat === 'md';
+  const entryPrefix = isMd ? '- ' : '';
 
-  if (normalizedFormat === 'md') {
+  /**
+   * 附录块：标题 + 空行 + 一行一条（md 带 `- ` 前缀，txt 不带）。
+   * @param {string} heading
+   * @param {string[]} lines
+   * @returns {string}
+   */
+  const appendixBlock = (heading, lines) => [heading, '', ...lines].join('\n');
+
+  if (isMd) {
     const header = [`# ${title}`];
     const genre = text(source.genre).trim();
     const summary = text(source.summary).trim();
@@ -178,6 +263,24 @@ export function buildBookExport({ book, chapters } = {}, format) {
       blocks.push(content === '' ? heading : `${heading}\n\n${escapeMarkdownBody(content)}`);
     });
 
+    // 附录在正文各章之后、统计段之前。
+    if (includeOutline) {
+      blocks.push(
+        appendixBlock(
+          '## 附录：大纲',
+          outlineEntryLines(outlines).map((line) => `${entryPrefix}${line}`),
+        ),
+      );
+    }
+    if (includeBible) {
+      blocks.push(
+        appendixBlock(
+          '## 附录：设定集',
+          bibleEntryLines(bible).map((line) => `${entryPrefix}${line}`),
+        ),
+      );
+    }
+
     blocks.push(`---\n\n${stats}`);
   } else {
     blocks.push(title);
@@ -190,13 +293,19 @@ export function buildBookExport({ book, chapters } = {}, format) {
       blocks.push(content === '' ? heading : `${heading}\n${content}`);
     });
 
+    if (includeOutline) {
+      blocks.push(appendixBlock('【附录：大纲】', outlineEntryLines(outlines)));
+    }
+    if (includeBible) {
+      blocks.push(appendixBlock('【附录：设定集】', bibleEntryLines(bible)));
+    }
+
     blocks.push(stats);
   }
 
   return {
     body: blocks.join('\n\n').trimEnd() + '\n',
-    contentType:
-      normalizedFormat === 'md' ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
+    contentType: isMd ? 'text/markdown; charset=utf-8' : 'text/plain; charset=utf-8',
     filename: encodeURIComponent(`${title}.${normalizedFormat}`),
     chapterCount: list.length,
     wordCount,

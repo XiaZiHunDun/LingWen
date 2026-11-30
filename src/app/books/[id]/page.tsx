@@ -487,6 +487,13 @@ export default function BookDetailPage() {
   // AI 生成
   const [instruction, setInstruction] = useState('');
   const [targetWords, setTargetWords] = useState(String(DEFAULT_TARGET_WORDS));
+  // 整书导出的可选附录：默认都不勾选；勾选状态会拼进导出链接的 include 参数。
+  const [includeOutline, setIncludeOutline] = useState(false);
+  const [includeBible, setIncludeBible] = useState(false);
+  const exportInclude = [includeOutline ? 'outline' : '', includeBible ? 'bible' : '']
+    .filter((item) => item !== '')
+    .join(',');
+  const exportAppendixQuery = exportInclude === '' ? '' : `&include=${exportInclude}`;
   const [mode, setMode] = useState<GenerateMode>('append');
   const [genRunning, setGenRunning] = useState(false);
   // 章节摘要（手动生成 / 生成后自动补）与「本次上下文」预览
@@ -2419,9 +2426,47 @@ export default function BookDetailPage() {
           >
             {checking ? '检查中…' : '开始检查'}
           </button>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+              fontSize: 13,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={includeOutline}
+              onChange={(event) => {
+                setIncludeOutline(event.target.checked);
+              }}
+            />
+            含大纲附录
+          </label>
+          <label
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 6,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+              fontSize: 13,
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={includeBible}
+              onChange={(event) => {
+                setIncludeBible(event.target.checked);
+              }}
+            />
+            含设定集附录
+          </label>
           <a
             className="btn btn-ghost"
-            href={`/api/books/${bookId}/export?format=md`}
+            href={`/api/books/${bookId}/export?format=md${exportAppendixQuery}`}
             target="_blank"
             rel="noreferrer"
           >
@@ -2429,7 +2474,7 @@ export default function BookDetailPage() {
           </a>
           <a
             className="btn btn-ghost"
-            href={`/api/books/${bookId}/export?format=txt`}
+            href={`/api/books/${bookId}/export?format=txt${exportAppendixQuery}`}
             target="_blank"
             rel="noreferrer"
           >
@@ -2437,7 +2482,7 @@ export default function BookDetailPage() {
           </a>
           <a
             className="btn btn-ghost"
-            href={`/api/books/${bookId}/export?format=docx`}
+            href={`/api/books/${bookId}/export?format=docx${exportAppendixQuery}`}
             target="_blank"
             rel="noreferrer"
           >
@@ -2452,7 +2497,7 @@ export default function BookDetailPage() {
             title="导出整本书为 Markdown，文件名由服务端给出（含书名）"
             onClick={() => {
               // 直接触发浏览器下载；Content-Disposition 由服务端设置，文件名含书名。
-              window.location.href = `/api/books/${bookId}/export?format=md`;
+              window.location.href = `/api/books/${bookId}/export?format=md${exportAppendixQuery}`;
             }}
           >
             导出整书

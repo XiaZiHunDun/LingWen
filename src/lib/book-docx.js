@@ -196,14 +196,19 @@ const SECT_PR =
   '<w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440"' +
   ' w:header="851" w:footer="992" w:gutter="0"/></w:sectPr>';
 
+// 附录条目文本与 book-export（MD / TXT）共用同一口径，避免三种格式各写一份。
+import { outlineEntryLines, bibleEntryLines } from './book-export.js';
+
 /**
  * 生成 word/document.xml。
- * @param {{ book?: unknown, chapters?: unknown }} input
+ * @param {{ book?: unknown, chapters?: unknown, outlines?: unknown, bible?: unknown }} input
+ * @param {{ includeOutline?: boolean, includeBible?: boolean }} [options]
  * @returns {{ xml: string, chapterCount: number, wordCount: number }}
  */
-function buildDocumentXml({ book, chapters } = {}) {
+function buildDocumentXml({ book, chapters, outlines, bible } = {}, options = {}) {
   const source = book !== null && typeof book === 'object' ? book : {};
   const list = Array.isArray(chapters) ? chapters : [];
+  const settings = options !== null && typeof options === 'object' ? options : {};
   /** @type {string[]} */
   const body = [];
 
@@ -225,6 +230,16 @@ function buildDocumentXml({ book, chapters } = {}) {
     const lines = text(row.content).replace(/\r\n/gu, '\n').split('\n');
     for (const line of lines) body.push(paragraph(line));
   });
+
+  // 可选附录：正文各章之后、统计段之前（标题加粗 sz 32，条目为普通段落）。
+  if (settings.includeOutline === true) {
+    body.push(paragraph('附录：大纲', { bold: true, size: 32 }));
+    for (const line of outlineEntryLines(outlines)) body.push(paragraph(line));
+  }
+  if (settings.includeBible === true) {
+    body.push(paragraph('附录：设定集', { bold: true, size: 32 }));
+    for (const line of bibleEntryLines(bible)) body.push(paragraph(line));
+  }
 
   body.push(paragraph(`共 ${list.length} 章，总字数 ${wordCount} 字。`));
 
@@ -256,13 +271,18 @@ const ROOT_RELS_XML =
 /**
  * 生成整本书的 .docx（纯内存，不读写数据库 / 文件系统）。
  *
- * @param {{ book?: unknown, chapters?: unknown }} [input] 书籍与章节（章节顺序即输出顺序）
+ * @param {{ book?: unknown, chapters?: unknown, outlines?: unknown, bible?: unknown }} [input]
+ * @param {{ includeOutline?: boolean, includeBible?: boolean }} [options]
+ *   仅在显式传 true 时输出对应附录（默认 false，输出与旧版完全一致）
  * @returns {{ buffer: Buffer, filename: string, contentType: string,
  *   chapterCount: number, wordCount: number }}
  */
-export function buildBookDocx({ book, chapters } = {}) {
+export function buildBookDocx({ book, chapters, outlines, bible } = {}, options = {}) {
   const source = book !== null && typeof book === 'object' ? book : {};
-  const { xml, chapterCount, wordCount } = buildDocumentXml({ book: source, chapters });
+  const { xml, chapterCount, wordCount } = buildDocumentXml(
+    { book: source, chapters, outlines, bible },
+    options,
+  );
   const title = titleOr(source.title, '未命名');
 
   const buffer = buildZip([
