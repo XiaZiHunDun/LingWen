@@ -2435,6 +2435,14 @@ export default function BookDetailPage() {
           >
             导出 TXT
           </a>
+          <a
+            className="btn btn-ghost"
+            href={`/api/books/${bookId}/export?format=docx`}
+            target="_blank"
+            rel="noreferrer"
+          >
+            导出 Word
+          </a>
           <a className="btn btn-ghost" href={`/api/books/${bookId}/export/json`} download>
             导出 JSON
           </a>

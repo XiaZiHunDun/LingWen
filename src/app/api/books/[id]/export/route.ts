@@ -1,9 +1,10 @@
 import { initDb } from '@/lib/db.js';
 import { getBookExport } from '@/lib/repo.js';
 import { buildBookExport } from '@/lib/book-export.js';
+import { buildBookDocx } from '@/lib/book-docx.js';
 
 /** 支持的导出格式。 */
-type ExportFormat = 'md' | 'txt';
+type ExportFormat = 'md' | 'txt' | 'docx';
 
 /** 解析路由段的 id：必须是有限整数，否则返回 null（调用方回 400）。 */
 function parseId(raw: string): number | null {
@@ -41,8 +42,23 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     }
 
     const rawFormat = new URL(req.url).searchParams.get('format');
-    // 非法值（含未知值）一律回落到 md。
-    const format: ExportFormat = rawFormat === 'txt' ? 'txt' : 'md';
+    // docx 走二进制分支；txt 为纯文本；非法值（含未知值）一律回落到 md。
+    const format: ExportFormat =
+      rawFormat === 'docx' ? 'docx' : rawFormat === 'txt' ? 'txt' : 'md';
+
+    if (format === 'docx') {
+      const { buffer, contentType, filename } = buildBookDocx({
+        book: aggregate.book,
+        chapters: aggregate.chapters,
+      });
+
+      return new Response(new Uint8Array(buffer), {
+        headers: {
+          'Content-Type': contentType,
+          'Content-Disposition': `attachment; filename*=UTF-8''${filename}`,
+        },
+      });
+    }
 
     const { body, contentType, filename } = buildBookExport(
       { book: aggregate.book, chapters: aggregate.chapters },
