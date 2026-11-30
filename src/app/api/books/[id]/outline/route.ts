@@ -141,8 +141,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     // 模式 a：手工提交大纲，直接整体覆盖。
     if (Array.isArray(body.outlines)) {
-      const outlines = replaceOutlines(bookId, body.outlines as OutlineInput);
-      return NextResponse.json({ outlines, mode: 'manual' });
+      // 只认 JSON 布尔 true；字符串 'true'、1、null、缺失一律按 false 处理（向后兼容）。
+      const replaceOptions: { syncChapterTitles?: boolean; syncedChapters?: number } = {
+        syncChapterTitles: body.syncChapterTitles === true,
+      };
+      const outlines = replaceOutlines(bookId, body.outlines as OutlineInput, replaceOptions);
+      const syncedChapters =
+        typeof replaceOptions.syncedChapters === 'number' ? replaceOptions.syncedChapters : 0;
+      return NextResponse.json({ outlines, mode: 'manual', syncedChapters });
     }
 
     // 模式 b：由 LLM 生成大纲。

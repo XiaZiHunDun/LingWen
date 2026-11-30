@@ -14,6 +14,7 @@
  */
 
 import { countOccurrences } from './find-replace.js';
+import { parseAliases } from './bible-aliases.js';
 
 /**
  * 安全取文本：非字符串一律按空串处理，避免把 undefined 传给 countOccurrences。
@@ -46,6 +47,12 @@ export function summarizeBibleCoverage({ bible, chapters, outlines } = {}) {
     const title = rawTitle.trim();
     if (title === '') continue;
 
+    const source = /** @type {{ id?: unknown, category?: unknown, aliases?: unknown }} */ (entry);
+    const category = typeof source.category === 'string' ? source.category : '';
+    // 别名命中与标题同口径：标题或任一别名命中，即算该章 / 该条命中。
+    const aliases = parseAliases(source.aliases);
+    const names = [title, ...aliases];
+
     let occurrences = 0;
     let chapterCount = 0;
     let outlineCount = 0;
@@ -54,7 +61,10 @@ export function summarizeBibleCoverage({ bible, chapters, outlines } = {}) {
       if (typeof chapter !== 'object' || chapter === null) continue;
       const content = text(/** @type {{ content?: unknown }} */ (chapter).content);
       const chapterTitle = text(/** @type {{ title?: unknown }} */ (chapter).title);
-      const hits = countOccurrences(content, title) + countOccurrences(chapterTitle, title);
+      let hits = 0;
+      for (const name of names) {
+        hits += countOccurrences(content, name) + countOccurrences(chapterTitle, name);
+      }
       if (hits > 0) {
         chapterCount += 1;
         occurrences += hits;
@@ -65,20 +75,21 @@ export function summarizeBibleCoverage({ bible, chapters, outlines } = {}) {
       if (typeof outline !== 'object' || outline === null) continue;
       const outlineTitle = text(/** @type {{ title?: unknown }} */ (outline).title);
       const summary = text(/** @type {{ summary?: unknown }} */ (outline).summary);
-      const hits = countOccurrences(outlineTitle, title) + countOccurrences(summary, title);
+      let hits = 0;
+      for (const name of names) {
+        hits += countOccurrences(outlineTitle, name) + countOccurrences(summary, name);
+      }
       if (hits > 0) {
         outlineCount += 1;
         occurrences += hits;
       }
     }
 
-    const source = /** @type {{ id?: unknown, category?: unknown }} */ (entry);
-    const category = typeof source.category === 'string' ? source.category : '';
-
     items.push({
       id: source.id,
       title,
       category,
+      aliases,
       occurrences,
       chapterCount,
       outlineCount,

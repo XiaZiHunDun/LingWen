@@ -11,6 +11,8 @@
  *   5. 表结构围绕「书（books）」组织：books / bible / outlines / chapters / llm_logs /
  *      chapter_revisions，子表通过 book_id 外键 ON DELETE CASCADE 随书清理；
  *      chapter_revisions 通过 chapter_id 外键随章节清理。
+ *   6. 列级迁移：migrate() 在建表之后用 PRAGMA table_info 检查缺列并 ALTER TABLE
+ *      补列（如 bible.aliases），保证老库升级不丢数据、重复执行无副作用。
  */
 
 import { mkdirSync } from 'node:fs';
@@ -26,7 +28,7 @@ const MEMORY = ':memory:';
 /**
  * 建表语句。六张表：
  *   books             —— 书籍主表
- *   bible             —— 设定集（分类条目）
+ *   bible             —— 设定集（分类条目，aliases 为别名 JSON 数组字符串）
  *   outlines          —— 大纲
  *   chapters          —— 章节（含字数与摘要）
  *   llm_logs          —— 大模型调用日志
@@ -48,7 +50,8 @@ CREATE TABLE IF NOT EXISTS bible (
   book_id   INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
   category  TEXT,
   title     TEXT,
-  content   TEXT
+  content   TEXT,
+  aliases   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_bible_book ON bible (book_id);
 
@@ -155,11 +158,37 @@ function applyPragmas(db) {
 }
 
 /**
- * 建表 / 建索引（幂等）。
+ * 幂等补列：表中缺该列时执行 ALTER TABLE ... ADD COLUMN。
+ *
+ * 只用 PRAGMA table_info 探测 + ALTER TABLE 补列，
+ * 绝不 DROP / 重建表，因此老库里的既有数据一条都不会丢；
+ * 列已存在时直接返回 false（重复调用无副作用）。
+ *
+ * @param {import('better-sqlite3').Database} db
+ * @param {string} table 表名（仅内部常量）
+ * @param {string} column 列名（仅内部常量）
+ * @param {string} definition 列定义（仅内部常量，如 'TEXT'）
+ * @returns {boolean} 是否真的执行了 ALTER TABLE
+ */
+function ensureColumn(db, table, column, definition) {
+  const columns = /** @type {Array<{ name?: unknown }>} */ (
+    db.pragma(`table_info(${table})`)
+  );
+  if (Array.isArray(columns) && columns.some((col) => col && col.name === column)) {
+    return false;
+  }
+  db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`);
+  return true;
+}
+
+/**
+ * 建表 / 建索引 / 补列（幂等）。
  * @param {import('better-sqlite3').Database} db
  */
 function migrate(db) {
   db.exec(SCHEMA);
+  // bible.aliases：设定集别名（JSON 数组字符串），老库在此自动补列。
+  ensureColumn(db, 'bible', 'aliases', 'TEXT');
 }
 
 /**

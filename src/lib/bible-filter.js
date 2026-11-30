@@ -32,7 +32,11 @@ export function filterBibleItems(items, options) {
     if (item === null || typeof item !== 'object' || Array.isArray(item)) continue;
     if (category !== '' && text(item.category).trim() !== category) continue;
     if (needle !== '') {
-      const haystack = `${text(item.title)}\n${text(item.content)}\n${text(item.category)}`;
+      // 别名同样参与搜索（数组或 JSON / 分隔串都能命中）。
+      const aliasText = Array.isArray(item.aliases)
+        ? item.aliases.filter((value) => typeof value === 'string').join('\n')
+        : text(item.aliases);
+      const haystack = `${text(item.title)}\n${text(item.content)}\n${text(item.category)}\n${aliasText}`;
       if (!haystack.toLowerCase().includes(needle)) continue;
     }
     result.push(item);

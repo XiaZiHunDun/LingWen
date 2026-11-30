@@ -237,16 +237,34 @@ export function listBible(bookId) {
 /**
  * 新增一条设定集条目。
  *
- * 签名说明：采用**单个对象参数**（{ bookId, category, title, content }），
+ * 别名落库前的序列化：数组 → JSON 数组字符串（如 '["小李子","阿李"]'），
+ * 已是字符串则原样保存，null / 其它值 → null。
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function aliasesToColumn(value) {
+  if (Array.isArray(value)) return JSON.stringify(value);
+  if (typeof value === 'string') return value;
+  return null;
+}
+
+/**
+ * 新增一条设定集条目。
+ *
+ * 签名说明：采用**单个对象参数**（{ bookId, category, title, content, aliases }），
  * 与 createBook / createChapter / logLlm 保持一致，避免位置参数顺序出错。
- * @param {{ bookId: number, category?: string|null, title?: string|null, content?: string|null }} input
+ * aliases 传数组时先 JSON.stringify 再落库（读出不解析）。
+ * @param {{ bookId: number, category?: string|null, title?: string|null,
+ *   content?: string|null, aliases?: string[]|string|null }} input
  * @returns {Record<string, unknown>} 新增的 camelCase 行
  */
-export function addBible({ bookId, category = null, title = null, content = null }) {
+export function addBible({ bookId, category = null, title = null, content = null, aliases = null }) {
   const db = getDb();
   const info = db
-    .prepare('INSERT INTO bible (book_id, category, title, content) VALUES (?, ?, ?, ?)')
-    .run(bookId, category, title, content);
+    .prepare(
+      'INSERT INTO bible (book_id, category, title, content, aliases) VALUES (?, ?, ?, ?, ?)',
+    )
+    .run(bookId, category, title, content, aliasesToColumn(aliases));
   return mapRow(db.prepare('SELECT * FROM bible WHERE id = ?').get(info.lastInsertRowid));
 }
 
@@ -263,18 +281,20 @@ export function getBible(id) {
 
 /**
  * 部分更新一条设定集条目：只更新传入（非 undefined）的字段。
+ * aliases 传数组时先 JSON.stringify 再落库，传字符串则原样写入（读出不解析）。
  * @param {number} id
- * @param {{ category?: string, title?: string, content?: string }} patch
+ * @param {{ category?: string, title?: string, content?: string,
+ *   aliases?: string[] | string | null }} patch
  * @returns {Record<string, unknown> | null} 更新后的行；id 不存在时为 null
  */
 export function updateBible(id, patch = {}) {
   const db = getDb();
   const assignments = [];
   const params = [];
-  for (const field of ['category', 'title', 'content']) {
+  for (const field of ['category', 'title', 'content', 'aliases']) {
     if (patch[field] !== undefined) {
       assignments.push(`${field} = ?`);
-      params.push(patch[field]);
+      params.push(field === 'aliases' ? aliasesToColumn(patch[field]) : patch[field]);
     }
   }
   if (assignments.length === 0) return null;
@@ -310,12 +330,19 @@ export function deleteBible(id) {
  * @param {number} bookId
  * @param {Array<{ id?: number|null, seq?: number|null, title?: string|null,
  *   summary?: string|null, status?: string|null }>} outlines
+ * @param {{ syncChapterTitles?: boolean, syncedChapters?: number }} [options]
+ *   syncChapterTitles 默认 false；为 true 时，本次「按 id 原地更新」且标题确实变化的条目
+ *   会同步把 chapters 表里 (book_id, outline_id) 匹配的章节标题改成新标题（同一事务内）。
+ *   受影响章节行数会写回 options.syncedChapters 供调用方读取。
  * @returns {Array<Record<string, unknown>>} 落库后的该书大纲（seq ASC, id ASC，id 为真实 id）
  * @throws {Error} 事务体内部异常时抛出，且不会留下部分写入
  */
-export function replaceOutlines(bookId, outlines = []) {
+export function replaceOutlines(bookId, outlines = [], options = {}) {
   const db = getDb();
   const list = Array.isArray(outlines) ? outlines : [];
+  // 只有严格布尔 true 才同步；缺省 / false / 字符串等一律不同步（向后兼容）。
+  const opts = options !== null && typeof options === 'object' ? options : {};
+  const syncChapterTitles = opts.syncChapterTitles === true;
 
   const insert = db.prepare(
     'INSERT INTO outlines (book_id, seq, title, summary, status) VALUES (?, ?, ?, ?, ?)',
@@ -326,17 +353,23 @@ export function replaceOutlines(bookId, outlines = []) {
   const updateWithStatus = db.prepare(
     'UPDATE outlines SET seq = ?, title = ?, summary = ?, status = ? WHERE id = ? AND book_id = ?',
   );
+  // 关联章节标题同步：book_id + outline_id 双条件，绝不跨书误改；只改 title 一列。
+  const syncChapterTitle = db.prepare(
+    'UPDATE chapters SET title = ? WHERE book_id = ? AND outline_id = ?',
+  );
 
   const replace = db.transaction((items) => {
-    // 先取本书现有的 outline id，用于校验归属 + 计算覆盖删除集合。
-    const owned = new Set(
-      db
-        .prepare('SELECT id FROM outlines WHERE book_id = ?')
-        .all(bookId)
-        .map((row) => Number(/** @type {{ id: unknown }} */ (row).id)),
+    // 先取本书现有的 outline id → 旧 title，用于校验归属、计算覆盖删除集合、
+    // 以及判断本次更新是否真的改了标题（只改序号/摘要不触发章节同步）。
+    const owned = new Map(
+      /** @type {Array<{ id: unknown, title: unknown }>} */ (
+        db.prepare('SELECT id, title FROM outlines WHERE book_id = ?').all(bookId)
+      ).map((row) => [Number(row.id), row.title]),
     );
     /** 本次被复用（UPDATE）的本书 id，剩下的 owned 即需要删除的。 */
     const reused = new Set();
+    /** 本事务内被同步更新标题的 chapters 行数。 */
+    let syncedChapters = 0;
 
     for (const item of items) {
       const record = item !== null && typeof item === 'object' ? item : {};
@@ -349,18 +382,23 @@ export function replaceOutlines(bookId, outlines = []) {
       const summary = record.summary ?? null;
 
       if (targetId !== null) {
+        const previousTitle = owned.get(targetId);
         if (record.status !== undefined) {
           updateWithStatus.run(seq, title, summary, record.status ?? null, targetId, bookId);
         } else {
           updateKeepStatus.run(seq, title, summary, targetId, bookId);
         }
         reused.add(targetId);
+        // 仅「按 id 原地更新」且标题确实变化的条目联动章节；新增条目不参与同步。
+        if (syncChapterTitles && previousTitle !== title) {
+          syncedChapters += syncChapterTitle.run(title, bookId, targetId).changes;
+        }
       } else {
         insert.run(bookId, seq, title, summary, record.status ?? null);
       }
     }
 
-    const doomed = [...owned].filter((id) => !reused.has(id));
+    const doomed = [...owned.keys()].filter((id) => !reused.has(id));
     if (doomed.length > 0) {
       const placeholders = doomed.map(() => '?').join(', ');
       db.prepare(`DELETE FROM outlines WHERE book_id = ? AND id IN (${placeholders})`).run(
@@ -368,10 +406,14 @@ export function replaceOutlines(bookId, outlines = []) {
         ...doomed,
       );
     }
+    return syncedChapters;
   });
 
-  replace(list);
-  return listOutlines(bookId);
+  const syncedChapters = replace(list);
+  const rows = listOutlines(bookId);
+  // 同步章节数回传：不改变原有数组返回值，只把统计写进调用方传入的 options 对象。
+  opts.syncedChapters = syncedChapters;
+  return rows;
 }
 
 /**

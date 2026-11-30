@@ -47,6 +47,8 @@ interface BibleItem {
   category: string | null;
   title: string | null;
   content: string | null;
+  /** 别名：GET 返回数组（string[]），字段缺省时按 [] 处理（旧数据 / 未设置别名）。 */
+  aliases?: string[];
 }
 
 interface CheckStats {
@@ -163,7 +165,12 @@ function bibleHead(item: BibleItem): string {
   const parts: string[] = [];
   if (item.category !== null && item.category.trim() !== '') parts.push(item.category.trim());
   if (item.title !== null && item.title.trim() !== '') parts.push(item.title.trim());
-  return parts.length === 0 ? '未命名设定' : parts.join(' · ');
+  const head = parts.length === 0 ? '未命名设定' : parts.join(' · ');
+  // aliases 后端保证是 string[]，但旧数据 / 异常数据里可能混入非字符串，先过滤再拼接。
+  const aliases = (item.aliases ?? [])
+    .filter((alias) => typeof alias === 'string' && alias.trim() !== '')
+    .map((alias) => alias.trim());
+  return aliases.length > 0 ? `${head}（别名：${aliases.join('、')}）` : head;
 }
 
 /** 覆盖率是 0~1 的小数，展示成百分比。 */
@@ -383,12 +390,16 @@ export default function BookDetailPage() {
   const [draftOutlineSummary, setDraftOutlineSummary] = useState('');
   const [savingOutlines, setSavingOutlines] = useState(false);
   const [outlineBusyKey, setOutlineBusyKey] = useState<string | null>(null);
+  // 保存大纲时是否同步更新已建章节的标题（默认不勾；仅编辑已有大纲时可用）。
+  const [syncChapterTitles, setSyncChapterTitles] = useState(false);
   const outlineDraftSeq = useRef(0);
 
   // 设定集：列表 + 新增表单
   const [bibleCategory, setBibleCategory] = useState('');
   const [bibleTitle, setBibleTitle] = useState('');
   const [bibleContent, setBibleContent] = useState('');
+  // 新增表单的别名输入：逗号 / 中文逗号分隔的原始串，提交时原样交给后端解析。
+  const [bibleAliases, setBibleAliases] = useState('');
 
   // 设定集：列表上方的搜索关键词与分类筛选（纯展示层过滤，不改数据）
   const [bibleQuery, setBibleQuery] = useState('');
@@ -968,6 +979,8 @@ export default function BookDetailPage() {
     setEditingOutlineKey(row.key);
     setDraftOutlineTitle(row.title);
     setDraftOutlineSummary(row.summary);
+    // 每次进入编辑态都重置勾选（默认不勾）。
+    setSyncChapterTitles(false);
   };
 
   /** 取消编辑：丢弃草稿；本地新增的空白草稿行一并移除。 */
@@ -1029,14 +1042,24 @@ export default function BookDetailPage() {
             title: row.title,
             summary: row.summary,
           })),
+          // 勾选「同时更新已建章节的标题」时才请求后端联动，缺省不发送（等同 false）。
+          syncChapterTitles,
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json().catch(() => ({}))) as { syncedChapters?: number };
       await refreshOutlines();
       setEditingOutlineKey(null);
       setDraftOutlineTitle('');
       setDraftOutlineSummary('');
-      showNotice('大纲已保存');
+      setSyncChapterTitles(false);
+      if (data.syncedChapters !== undefined) {
+        await refreshChapters();
+      }
+      const syncedChapters = typeof data.syncedChapters === 'number' ? data.syncedChapters : 0;
+      showNotice(
+        syncedChapters > 0 ? `大纲已保存，已更新 ${syncedChapters} 章标题` : '大纲已保存',
+      );
     } catch (err) {
       setActionError(toMessage(err));
     } finally {
@@ -1114,12 +1137,14 @@ export default function BookDetailPage() {
           category: bibleCategory.trim(),
           title: bibleTitle.trim(),
           content: bibleContent,
+          aliases: bibleAliases,
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
       setBibleCategory('');
       setBibleTitle('');
       setBibleContent('');
+      setBibleAliases('');
       await refreshBible();
       showNotice('设定已添加');
     } catch (err) {
@@ -1147,6 +1172,8 @@ export default function BookDetailPage() {
   const [bibleEditCategory, setBibleEditCategory] = useState('');
   const [bibleEditTitle, setBibleEditTitle] = useState('');
   const [bibleEditContent, setBibleEditContent] = useState('');
+  // 编辑态的别名输入：回填时用「，」把 aliases 数组拼成一串，保存时原样交给后端解析。
+  const [bibleEditAliases, setBibleEditAliases] = useState('');
   const [savingBibleEdit, setSavingBibleEdit] = useState(false);
   // 改名同步：记住编辑开始时的原标题，并记录是否勾选「同时替换全书正文与大纲」。
   const [bibleOriginalTitle, setBibleOriginalTitle] = useState('');
@@ -1171,6 +1198,7 @@ export default function BookDetailPage() {
     setBibleEditCategory(item.category ?? '');
     setBibleEditTitle(item.title ?? '');
     setBibleEditContent(item.content ?? '');
+    setBibleEditAliases((item.aliases ?? []).join('，'));
     setBibleOriginalTitle(item.title ?? '');
     setBibleReplaceInBook(false);
   };
@@ -1180,6 +1208,7 @@ export default function BookDetailPage() {
     setBibleEditCategory('');
     setBibleEditTitle('');
     setBibleEditContent('');
+    setBibleEditAliases('');
     setBibleOriginalTitle('');
     setBibleReplaceInBook(false);
   };
@@ -1203,6 +1232,7 @@ export default function BookDetailPage() {
           category: bibleEditCategory.trim(),
           title: nextTitle,
           content: bibleEditContent,
+          aliases: bibleEditAliases,
           replaceInBook: titleChanged && bibleReplaceInBook,
         }),
       });
@@ -2731,6 +2761,28 @@ export default function BookDetailPage() {
                           onChange={(event) => setDraftOutlineSummary(event.target.value)}
                         />
                       </div>
+                      <label
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 8,
+                          minWidth: 0,
+                          flexWrap: 'wrap',
+                        }}
+                        title={
+                          row.id === null
+                            ? '未落库的新增大纲还没有章节，暂不能同步标题'
+                            : '把新标题同步到已建章节'
+                        }
+                      >
+                        <input
+                          type="checkbox"
+                          checked={syncChapterTitles && row.id !== null}
+                          disabled={row.id === null || savingOutlines}
+                          onChange={(event) => setSyncChapterTitles(event.target.checked)}
+                        />
+                        <span style={{ minWidth: 0 }}>同时更新已建章节的标题</span>
+                      </label>
                       <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
                         <button
                           type="button"
@@ -3656,7 +3708,7 @@ export default function BookDetailPage() {
                 className="input"
                 type="search"
                 aria-label="搜索设定"
-                placeholder="搜索标题 / 内容 / 分类"
+                placeholder="搜索标题 / 内容 / 分类 / 别名"
                 value={bibleQuery}
                 onChange={(e) => setBibleQuery(e.target.value)}
                 style={{ flex: '1 1 160px', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
@@ -3726,6 +3778,7 @@ export default function BookDetailPage() {
                         onChange={(e) => setBibleEditTitle(e.target.value)}
                         style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }}
                       />
+                      <input className="input" aria-label="设定别名" placeholder="多个别名用逗号分隔" value={bibleEditAliases} onChange={(e) => setBibleEditAliases(e.target.value)} style={{ width: '100%', minWidth: 0, boxSizing: 'border-box' }} />
                       <textarea
                         className="input"
                         aria-label="设定内容"
@@ -3853,6 +3906,17 @@ export default function BookDetailPage() {
               placeholder="这条设定的具体描述"
               value={bibleContent}
               onChange={(event) => setBibleContent(event.target.value)}
+            />
+          </div>
+          <div className="field">
+            <label htmlFor="bible-aliases">别名</label>
+            <input
+              id="bible-aliases"
+              className="input"
+              aria-label="设定别名"
+              placeholder="多个别名用逗号分隔"
+              value={bibleAliases}
+              onChange={(event) => setBibleAliases(event.target.value)}
             />
           </div>
           <button

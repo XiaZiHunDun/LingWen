@@ -10,6 +10,8 @@
  *   3. 所有截断都带「…」标记，且截断后总长度不超过给定上限。
  */
 
+import { parseAliases } from './bible-aliases.js';
+
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
 /** 更早章节摘要每章最大字符数。 */
@@ -231,6 +233,16 @@ function countOccurrences(haystack, needle) {
 }
 
 /**
+ * 读取条目的别名数组（数组 / JSON 数组串 / 分隔串都行），口径与 bible-aliases.js 一致。
+ * @param {object} item
+ * @returns {string[]}
+ */
+function aliasList(item) {
+  const record = /** @type {{ aliases?: unknown }} */ (item ?? {});
+  return parseAliases(record.aliases);
+}
+
+/**
  * 设定相关性排序：标题在本章相关文本里出现次数越多越靠前。
  * 标题 trim 后长度 < 2 不参与评分（避免单字噪声）；同分保持原有数组顺序（稳定排序）。
  *
@@ -241,7 +253,13 @@ function countOccurrences(haystack, needle) {
 function rankBibleItems(bible, relevanceText) {
   const scored = bible.map((item, index) => {
     const title = toText(item?.title).trim();
-    const score = title.length >= 2 ? countOccurrences(relevanceText, title) : 0;
+    // 标题 + 每个别名分别计数后求和：任一名在本章相关文本里出现都算相关。
+    const names = [title, ...aliasList(item)];
+    let score = 0;
+    for (const name of names) {
+      if (name.length < 2) continue;
+      score += countOccurrences(relevanceText, name);
+    }
     return { item, score, index };
   });
   scored.sort((a, b) => b.score - a.score || a.index - b.index);
@@ -265,8 +283,11 @@ function buildBibleBlock(ranked, limits) {
     const content = toText(item?.content).trim();
     const head = [category, title].filter((part) => part !== '').join('·');
     if (head === '' && content === '') continue;
+    const aliases = aliasList(item);
+    // 有别名时在「分类·标题」后追加（别名：甲、乙）；无别名时保持原格式。
+    const label = head !== '' && aliases.length > 0 ? `${head}（别名：${aliases.join('、')}）` : head;
     const snippet = clipText(content, limits.bibleSnippetChars);
-    lines.push(`- ${head === '' ? '设定' : head}：${snippet === '' ? '（暂无内容）' : snippet}`);
+    lines.push(`- ${label === '' ? '设定' : label}：${snippet === '' ? '（暂无内容）' : snippet}`);
     if (entry.score > 0) mentioned += 1;
   }
   if (lines.length === 0) return { block: null, included: 0, mentioned: 0 };

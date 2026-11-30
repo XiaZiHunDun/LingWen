@@ -4,6 +4,7 @@ import { getDb, initDb } from '@/lib/db.js';
 import { countWords } from '@/lib/wordcount.js';
 import { deleteBible, getBible, listChapters, listOutlines, updateBible } from '@/lib/repo.js';
 import { collectRenameChanges, normalizeBiblePatch } from '@/lib/bible.js';
+import { aliasesToColumn, normalizeAliases, withAliases } from '@/lib/bible-aliases.js';
 
 /** DELETE /api/bible/[id] —— 删除一条设定集条目。 */
 export async function DELETE(_req: Request, { params }: { params: Promise<{ id: string }> }) {
@@ -34,7 +35,11 @@ const REVISION_SOURCE = 'manual';
 const NO_REPLACEMENT = { chapters: 0, outlines: 0, occurrences: 0 };
 
 /**
- * PATCH /api/bible/[id] —— 部分更新一条设定集条目（category / title / content 任意子集）。
+ * PATCH /api/bible/[id] —— 部分更新一条设定集条目
+ * （category / title / content / aliases 任意子集，只传 aliases 也算有效更新）。
+ *
+ * aliases 可传数组或逗号 / 中文逗号分隔字符串，校验失败（超长 / 超个数 / 类型非法）返回 400；
+ * 写入前 JSON.stringify，响应里统一转成 string[]。
  *
  * 可选字段 replaceInBook（布尔，缺省 false）：只有「本次传了 title」「新 title trim 后
  * 与原 title 不同」「replaceInBook === true」三项同时满足时，才把本书范围内
@@ -65,14 +70,42 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
     const replaceInBook = body.replaceInBook === true;
 
-    const { values, error } = normalizeBiblePatch(body);
-    if (error !== null) {
-      return NextResponse.json({ error }, { status: 400 });
-    }
-
     const existing = getBible(bibleId);
     if (existing === undefined) {
       return NextResponse.json({ error: '设定不存在' }, { status: 404 });
+    }
+
+    const hasPlainField = ['category', 'title', 'content'].some((field) =>
+      Object.prototype.hasOwnProperty.call(body, field),
+    );
+    const hasAliases = Object.prototype.hasOwnProperty.call(body, 'aliases');
+    if (!hasPlainField && !hasAliases) {
+      return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 });
+    }
+
+    /** 待写入的字段（aliases 已是落库字符串）。 */
+    let values: { category?: string; title?: string; content?: string; aliases?: string } = {};
+    if (hasPlainField) {
+      const normalized = normalizeBiblePatch(body);
+      if (normalized.error !== null) {
+        return NextResponse.json({ error: normalized.error }, { status: 400 });
+      }
+      values = { ...normalized.values };
+    }
+    if (hasAliases) {
+      // 与标题相同的别名不入库；未传 title 时拿数据库里的旧标题做比较。
+      const titleForCompare =
+        typeof body.title === 'string'
+          ? body.title
+          : typeof existing.title === 'string'
+            ? existing.title
+            : '';
+      const aliasResult = normalizeAliases(body.aliases, titleForCompare);
+      if (aliasResult.error !== null && aliasResult.error !== undefined) {
+        return NextResponse.json({ error: aliasResult.error }, { status: 400 });
+      }
+      const column = aliasesToColumn(aliasResult.aliases ?? []);
+      values.aliases = column === null ? '[]' : column;
     }
 
     const hasTitle = Object.prototype.hasOwnProperty.call(body, 'title');
@@ -89,7 +122,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       if (updated === null) {
         return NextResponse.json({ error: '设定不存在' }, { status: 404 });
       }
-      return NextResponse.json({ item: updated, replaced });
+      return NextResponse.json({ item: withAliases(updated), replaced });
     }
 
     const bookId = Number(existing.bookId);
@@ -172,7 +205,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       occurrences: plan.occurrences,
     };
 
-    return NextResponse.json({ item: updated, replaced });
+    return NextResponse.json({ item: withAliases(updated), replaced });
   } catch (err) {
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
