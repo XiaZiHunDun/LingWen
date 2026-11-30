@@ -8,8 +8,8 @@
  *   3. 每个连接都开启 PRAGMA journal_mode = WAL 与 PRAGMA foreign_keys = ON。
  *      内存库（:memory:）上 WAL 会自动回退为 memory 模式，属正常现象。
  *   4. schema 使用 CREATE TABLE IF NOT EXISTS，幂等可重复执行。
- *   5. 表结构围绕「书（books）」组织：books / bible / outlines / chapters / llm_logs /
- *      chapter_revisions，子表通过 book_id 外键 ON DELETE CASCADE 随书清理；
+ *   5. 表结构围绕「书（books）」组织：books / bible / characters / outlines / chapters /
+ *      llm_logs / chapter_revisions / timeline_events，子表通过 book_id 外键 ON DELETE CASCADE 随书清理；
  *      chapter_revisions 通过 chapter_id 外键随章节清理。
  *   6. 列级迁移：migrate() 在建表之后用 PRAGMA table_info 检查缺列并 ALTER TABLE
  *      补列（如 bible.aliases、chapters.volume），保证老库升级不丢数据、重复执行无副作用。
@@ -26,13 +26,16 @@ const DEFAULT_DB_PATH = 'data/lingwen.db';
 const MEMORY = ':memory:';
 
 /**
- * 建表语句。六张表：
+ * 建表语句。主要表：
  *   books             —— 书籍主表
  *   bible             —— 设定集（分类条目，aliases 为别名 JSON 数组字符串）
+ *   characters        —— 人物卡（aliases 为逗号分隔文本，status 为 active / archived）
+ *   character_relations —— 人物关系（from/to 两端均引用 characters，随书/随人物级联清理）
  *   outlines          —— 大纲
  *   chapters          —— 章节（含字数、摘要、状态与所属卷 volume）
  *   llm_logs          —— 大模型调用日志
  *   chapter_revisions —— 章节版本快照（正文历史）
+ *   timeline_events   —— 时间线事件（随书级联清理；chapter_id 随章节删除置 NULL）
  */
 const SCHEMA = `
 CREATE TABLE IF NOT EXISTS books (
@@ -54,6 +57,36 @@ CREATE TABLE IF NOT EXISTS bible (
   aliases   TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_bible_book ON bible (book_id);
+
+-- 人物卡：aliases 为逗号分隔文本（如「小李子,阿林」），status 取 'active' / 'archived'。
+CREATE TABLE IF NOT EXISTS characters (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  name        TEXT NOT NULL,
+  aliases     TEXT,
+  role        TEXT,
+  description TEXT,
+  status      TEXT DEFAULT 'active',
+  created_at  TEXT,
+  updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_characters_book ON characters (book_id);
+
+-- 人物关系：有向边 from → to，两端都必须指向同一本书里的人物卡。
+-- relation_type 必填（如「师徒」「宿敌」），description 可空。
+CREATE TABLE IF NOT EXISTS character_relations (
+  id                INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id           INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  from_character_id INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  to_character_id   INTEGER NOT NULL REFERENCES characters(id) ON DELETE CASCADE,
+  relation_type     TEXT NOT NULL,
+  description       TEXT,
+  created_at        TEXT,
+  updated_at        TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_character_relations_book ON character_relations (book_id);
+CREATE INDEX IF NOT EXISTS idx_character_relations_from ON character_relations (from_character_id);
+CREATE INDEX IF NOT EXISTS idx_character_relations_to ON character_relations (to_character_id);
 
 CREATE TABLE IF NOT EXISTS outlines (
   id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -80,6 +113,23 @@ CREATE TABLE IF NOT EXISTS chapters (
   updated_at  TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_chapters_book ON chapters (book_id);
+
+-- 时间线事件：写作时间线上的一个节点（time_label 如「第一日」「三年前」）。
+-- chapter_id 可空，指向 chapters：删章节时置 NULL（ON DELETE SET NULL），绝不级联删事件；
+-- 事件本身随书级联清理。sort_order 为整数排序位（缺省 0），同值按 id 升序。
+CREATE TABLE IF NOT EXISTS timeline_events (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,
+  time_label  TEXT,
+  description TEXT,
+  sort_order  INTEGER DEFAULT 0,
+  chapter_id  INTEGER REFERENCES chapters(id) ON DELETE SET NULL,
+  created_at  TEXT,
+  updated_at  TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_timeline_events_book ON timeline_events (book_id);
+CREATE INDEX IF NOT EXISTS idx_timeline_events_sort ON timeline_events (book_id, sort_order);
 
 CREATE TABLE IF NOT EXISTS llm_logs (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,

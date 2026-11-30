@@ -29,6 +29,11 @@ const COLUMN_TO_FIELD = {
   book_id: 'bookId',
   outline_id: 'outlineId',
   chapter_id: 'chapterId',
+  from_character_id: 'fromCharacterId',
+  to_character_id: 'toCharacterId',
+  relation_type: 'relationType',
+  time_label: 'timeLabel',
+  sort_order: 'sortOrder',
   word_count: 'wordCount',
   elapsed_ms: 'elapsedMs',
   created_at: 'createdAt',
@@ -321,6 +326,562 @@ export function updateBible(id, patch = {}) {
 export function deleteBible(id) {
   const db = getDb();
   return db.prepare('DELETE FROM bible WHERE id = ?').run(id).changes;
+}
+
+/* ------------------------------------------------------------------ *
+ * 人物卡（characters）
+ * ------------------------------------------------------------------ */
+
+/** 人物状态白名单（顺序即前端选项顺序）。 */
+export const CHARACTER_STATUSES = ['active', 'archived'];
+
+/** 默认人物状态。 */
+export const DEFAULT_CHARACTER_STATUS = 'active';
+
+/**
+ * 校验并归一人物名称：必须是字符串且 trim 后非空，否则抛错（调用方无需再判空）。
+ * 抛错信息可诊断，且抛错发生在任何 SQL 之前，因此不会写入脏行。
+ * @param {unknown} value
+ * @returns {string} trim 后的名称
+ * @throws {Error} 非字符串 / 空白字符串时抛出
+ */
+function requireCharacterName(value) {
+  const name = typeof value === 'string' ? value.trim() : '';
+  if (name === '') {
+    throw new Error('人物名称不能为空：name 必填，且 trim 后不能是空白字符串');
+  }
+  return name;
+}
+
+/**
+ * 校验人物状态是否合法。
+ * @param {unknown} value
+ * @returns {string} 合法状态原样返回
+ * @throws {Error} 不在白名单内时抛出
+ */
+function requireCharacterStatus(value) {
+  if (typeof value !== 'string' || !CHARACTER_STATUSES.includes(value)) {
+    throw new Error(
+      `非法的人物状态：${String(value)}（仅允许 ${CHARACTER_STATUSES.join(' / ')}）`,
+    );
+  }
+  return value;
+}
+
+/**
+ * 可选文本归一：字符串 → trim 后为空则 null；非字符串一律 null。
+ * aliases 为「逗号分隔文本」，落库前只做首尾空白清理，不改写内部分隔符。
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function optionalText(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+/**
+ * 列出某本书的全部人物卡（按 id 升序）。
+ * @param {number} bookId
+ * @returns {Array<Record<string, unknown>>} camelCase 行（id / bookId / name / aliases /
+ *   role / description / status / createdAt / updatedAt）
+ */
+export function listCharacters(bookId) {
+  const db = getDb();
+  return mapRows(
+    db.prepare('SELECT * FROM characters WHERE book_id = ? ORDER BY id ASC').all(bookId),
+  );
+}
+
+/**
+ * 按 id 取单个人物卡。
+ * @param {number} id
+ * @returns {Record<string, unknown> | undefined} 不存在时返回 undefined
+ */
+export function getCharacter(id) {
+  const db = getDb();
+  return mapRow(db.prepare('SELECT * FROM characters WHERE id = ?').get(id));
+}
+
+/**
+ * 为某本书新建一个人物卡。
+ *
+ * name 必填（trim 后非空），否则抛错且不写库；
+ * status 缺省为 'active'，传入非法值同样抛错；
+ * aliases / role / description 为可空文本（字符串 trim 后为空即 null）。
+ * created_at / updated_at 用 datetime('now')。
+ *
+ * @param {number} bookId 所属书籍 id
+ * @param {{ name: string, aliases?: string|null, role?: string|null,
+ *   description?: string|null, status?: string|null }} input
+ * @returns {Record<string, unknown>} 新建的 camelCase 行
+ * @throws {Error} name 空白 / status 非法时抛出（不写库）
+ */
+export function createCharacter(bookId, input) {
+  const data = input !== null && typeof input === 'object' ? input : {};
+  const name = requireCharacterName(/** @type {Record<string, unknown>} */ (data).name);
+  const rawStatus = /** @type {Record<string, unknown>} */ (data).status;
+  const status =
+    rawStatus === undefined || rawStatus === null
+      ? DEFAULT_CHARACTER_STATUS
+      : requireCharacterStatus(rawStatus);
+  const aliases = optionalText(/** @type {Record<string, unknown>} */ (data).aliases);
+  const role = optionalText(/** @type {Record<string, unknown>} */ (data).role);
+  const description = optionalText(/** @type {Record<string, unknown>} */ (data).description);
+
+  const db = getDb();
+  const info = db
+    .prepare(
+      `INSERT INTO characters
+         (book_id, name, aliases, role, description, status, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    )
+    .run(bookId, name, aliases, role, description, status);
+  return mapRow(db.prepare('SELECT * FROM characters WHERE id = ?').get(info.lastInsertRowid));
+}
+
+/**
+ * 局部更新一个人物卡：只更新 patch 中出现的
+ * name / aliases / role / description / status，并始终刷新 updated_at。
+ *
+ * name 传了就必须 trim 后非空（否则抛错且不落库）；status 传了必须合法。
+ * 全部校验都在 SQL 之前完成，因此非法入参不会产生部分写入。
+ *
+ * @param {number} id 人物卡 id
+ * @param {{ name?: string, aliases?: string|null, role?: string|null,
+ *   description?: string|null, status?: string|null }} patch
+ * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行；
+ *   id 不存在时返回 undefined
+ * @throws {Error} name 空白 / status 非法时抛出（不写库）
+ */
+export function updateCharacter(id, patch = {}) {
+  const data = patch !== null && typeof patch === 'object' ? patch : {};
+  const record = /** @type {Record<string, unknown>} */ (data);
+
+  /** @type {Record<string, unknown>} */
+  const normalized = {};
+  if (record.name !== undefined) {
+    normalized.name = requireCharacterName(record.name);
+  }
+  if (record.aliases !== undefined) {
+    normalized.aliases = optionalText(record.aliases);
+  }
+  if (record.role !== undefined) {
+    normalized.role = optionalText(record.role);
+  }
+  if (record.description !== undefined) {
+    normalized.description = optionalText(record.description);
+  }
+  if (record.status !== undefined) {
+    normalized.status = requireCharacterStatus(record.status);
+  }
+
+  const db = getDb();
+  const { columns, values } = pickColumns(normalized, [
+    'name',
+    'aliases',
+    'role',
+    'description',
+    'status',
+  ]);
+  if (columns.length === 0) {
+    // 没有需要更新的字段：不刷新 updated_at，直接回读当前行（不存在则 undefined）。
+    return mapRow(db.prepare('SELECT * FROM characters WHERE id = ?').get(id));
+  }
+  const assignments = columns.map((column) => `${column} = ?`);
+  assignments.push("updated_at = datetime('now')");
+  db.prepare(`UPDATE characters SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id);
+  return mapRow(db.prepare('SELECT * FROM characters WHERE id = ?').get(id));
+}
+
+/**
+ * 删除一个人物卡。
+ * @param {number} id
+ * @returns {number} 被删除的行数（0 表示该 id 不存在）
+ */
+export function deleteCharacter(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM characters WHERE id = ?').run(id).changes;
+}
+
+/* ------------------------------------------------------------------ *
+ * 人物关系（character_relations）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 校验并归一关系类型：必须是字符串且 trim 后非空，否则抛错。
+ * 抛错发生在任何 SQL 之前，因此非法入参不会写入脏行。
+ * @param {unknown} value
+ * @returns {string} trim 后的关系类型
+ * @throws {Error} 非字符串 / 空白字符串时抛出
+ */
+function requireRelationType(value) {
+  const relationType = typeof value === 'string' ? value.trim() : '';
+  if (relationType === '') {
+    throw new Error('关系类型不能为空：relationType 必填，且 trim 后不能是空白字符串');
+  }
+  return relationType;
+}
+
+/**
+ * 把人物 id 归一为正整数。
+ * @param {unknown} value
+ * @param {string} role 诊断用（'from' / 'to'）
+ * @returns {number}
+ * @throws {Error} 非整数 / 非正数时抛出
+ */
+function requireCharacterId(value, role) {
+  const id = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(id) || !Number.isInteger(id) || id <= 0) {
+    throw new Error(`${role} 端人物 id 非法：${String(value)}（必须是正整数）`);
+  }
+  return id;
+}
+
+/**
+ * 校验人物存在且属于指定书，返回其 id。
+ * @param {import('better-sqlite3').Database} db
+ * @param {number} characterId
+ * @param {number} bookId
+ * @param {string} role 诊断用（'from' / 'to'）
+ * @returns {number}
+ * @throws {Error} 人物不存在 / 不属于该书时抛出
+ */
+function requireCharacterInBook(db, characterId, bookId, role) {
+  const row = /** @type {{ book_id?: unknown } | undefined} */ (
+    db.prepare('SELECT book_id FROM characters WHERE id = ?').get(characterId)
+  );
+  if (row === undefined) {
+    throw new Error(`${role} 端人物不存在：id=${characterId}`);
+  }
+  if (Number(row.book_id) !== Number(bookId)) {
+    throw new Error(
+      `${role} 端人物不属于本书：id=${characterId} 的 book_id=${String(row.book_id)}，与 book_id=${bookId} 不一致`,
+    );
+  }
+  return characterId;
+}
+
+/**
+ * 列出某本书的全部人物关系（按 id 升序）。
+ * @param {number} bookId
+ * @returns {Array<Record<string, unknown>>} camelCase 行（id / bookId / fromCharacterId /
+ *   toCharacterId / relationType / description / createdAt / updatedAt）
+ */
+export function listCharacterRelations(bookId) {
+  const db = getDb();
+  return mapRows(
+    db
+      .prepare('SELECT * FROM character_relations WHERE book_id = ? ORDER BY id ASC')
+      .all(bookId),
+  );
+}
+
+/**
+ * 按 id 取单条人物关系。
+ * @param {number} id
+ * @returns {Record<string, unknown> | undefined} 不存在时返回 undefined
+ */
+export function getCharacterRelation(id) {
+  const db = getDb();
+  return mapRow(db.prepare('SELECT * FROM character_relations WHERE id = ?').get(id));
+}
+
+/**
+ * 为某本书新建一条人物关系（有向边 from → to）。
+ *
+ * 校验（全部在 SQL 之前完成，任一失败都不写库）：
+ *   - relation_type 必填，trim 后非空；
+ *   - from / to 必须是正整数 id，且都存在于 characters 表、都属于 bookId 这本书；
+ *   - from 不能等于 to（自指关系非法）。
+ *
+ * @param {number} bookId 所属书籍 id
+ * @param {{ fromCharacterId: number, toCharacterId: number, relationType: string,
+ *   description?: string|null }} input
+ * @returns {Record<string, unknown>} 新建的 camelCase 行
+ * @throws {Error} 校验失败时抛出（不写库）
+ */
+export function createCharacterRelation(bookId, input) {
+  const data = /** @type {Record<string, unknown>} */ (
+    input !== null && typeof input === 'object' ? input : {}
+  );
+  const relationType = requireRelationType(data.relationType);
+  const fromCharacterId = requireCharacterId(data.fromCharacterId, 'from');
+  const toCharacterId = requireCharacterId(data.toCharacterId, 'to');
+
+  const db = getDb();
+  if (db.prepare('SELECT id FROM books WHERE id = ?').get(bookId) === undefined) {
+    throw new Error(`书籍不存在：id=${String(bookId)}`);
+  }
+  requireCharacterInBook(db, fromCharacterId, bookId, 'from');
+  requireCharacterInBook(db, toCharacterId, bookId, 'to');
+  if (fromCharacterId === toCharacterId) {
+    throw new Error('人物关系的两端不能是同一个人物：from 与 to 不能相同');
+  }
+
+  const description = optionalText(data.description);
+  const info = db
+    .prepare(
+      `INSERT INTO character_relations
+         (book_id, from_character_id, to_character_id, relation_type, description,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    )
+    .run(bookId, fromCharacterId, toCharacterId, relationType, description);
+  return mapRow(
+    db.prepare('SELECT * FROM character_relations WHERE id = ?').get(info.lastInsertRowid),
+  );
+}
+
+/**
+ * 局部更新一条人物关系：**只**更新 patch 中出现的 relationType / description，
+ * 并始终刷新 updated_at。
+ *
+ * relationType 传了就必须 trim 后非空（否则抛错且不落库）；
+ * description 传空串 / null 表示清空（落库为 null）；
+ * 两端人物（from / to）与 bookId 不可通过 PATCH 修改，其它字段一律忽略。
+ *
+ * @param {number} id 人物关系 id
+ * @param {{ relationType?: string, description?: string|null }} patch
+ * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行；
+ *   id 不存在时返回 undefined
+ * @throws {Error} relationType 空白时抛出（不写库）
+ */
+export function updateCharacterRelation(id, patch = {}) {
+  const data = /** @type {Record<string, unknown>} */ (
+    patch !== null && typeof patch === 'object' ? patch : {}
+  );
+
+  /** @type {Record<string, unknown>} */
+  const normalized = {};
+  if (data.relationType !== undefined) {
+    normalized.relationType = requireRelationType(data.relationType);
+  }
+  if (data.description !== undefined) {
+    normalized.description = optionalText(data.description);
+  }
+
+  const db = getDb();
+  const { columns, values } = pickColumns(normalized, ['relationType', 'description']);
+  if (columns.length === 0) {
+    return mapRow(db.prepare('SELECT * FROM character_relations WHERE id = ?').get(id));
+  }
+  const assignments = columns.map((column) => `${column} = ?`);
+  assignments.push("updated_at = datetime('now')");
+  db.prepare(`UPDATE character_relations SET ${assignments.join(', ')} WHERE id = ?`).run(
+    ...values,
+    id,
+  );
+  return mapRow(db.prepare('SELECT * FROM character_relations WHERE id = ?').get(id));
+}
+
+/**
+ * 删除一条人物关系。
+ * @param {number} id
+ * @returns {number} 被删除的行数（0 表示该 id 不存在）
+ */
+export function deleteCharacterRelation(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM character_relations WHERE id = ?').run(id).changes;
+}
+
+/**
+/* ------------------------------------------------------------------ *
+ * 时间线事件（timeline_events）
+ * ------------------------------------------------------------------ */
+
+/**
+ * 校验并归一事件标题：必须是字符串且 trim 后非空，否则抛错。
+ * 抛错发生在任何 SQL 之前，因此非法入参不会写入脏行。
+ * @param {unknown} value
+ * @returns {string} trim 后的标题
+ * @throws {Error} 非字符串 / 空白字符串时抛出
+ */
+function requireTimelineTitle(value) {
+  const title = typeof value === 'string' ? value.trim() : '';
+  if (title === '') {
+    throw new Error('时间线标题不能为空：title 必填，且 trim 后不能是空白字符串');
+  }
+  return title;
+}
+
+/**
+ * 归一排序位：缺省（undefined / null）视为 0；数字整数或整数形态字符串按整数落库。
+ * @param {unknown} value
+ * @returns {number}
+ * @throws {Error} 非整数（小数 / NaN / 布尔 / 非法字符串）时抛出
+ */
+function requireSortOrder(value) {
+  if (value === undefined || value === null) return 0;
+  if (typeof value === 'number' && Number.isInteger(value)) return value;
+  if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) return Number(value.trim());
+  throw new Error(`排序值非法：sortOrder 必须是整数，收到 ${String(value)}`);
+}
+
+/**
+ * 归一并校验章节关联：null / 空串表示解除关联（返回 null）；
+ * 其它值必须是正整数 id，且该章节存在于 chapters 表、属于同一本书。
+ * 校验失败一律抛错且不写库。
+ * @param {import('better-sqlite3').Database} db
+ * @param {unknown} value
+ * @param {number} bookId
+ * @returns {number | null} 合法章节 id 或 null（解除关联）
+ * @throws {Error} 非法 id / 章节不存在 / 章节不属于本书时抛出
+ */
+function requireChapterInBook(db, value, bookId) {
+  if (value === null || value === undefined) return null;
+  if (typeof value === 'string' && value.trim() === '') return null;
+  if (typeof value !== 'number' && typeof value !== 'string') {
+    throw new Error(`chapterId 非法：${String(value)}（必须是正整数，或 null 表示解除关联）`);
+  }
+  const chapterId = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(chapterId) || !Number.isInteger(chapterId) || chapterId <= 0) {
+    throw new Error(`chapterId 非法：${String(value)}（必须是正整数，或 null 表示解除关联）`);
+  }
+  const row = /** @type {{ book_id?: unknown } | undefined} */ (
+    db.prepare('SELECT book_id FROM chapters WHERE id = ?').get(chapterId)
+  );
+  if (row === undefined) {
+    throw new Error(`chapterId 指向的章节不存在：id=${chapterId}`);
+  }
+  if (Number(row.book_id) !== Number(bookId)) {
+    throw new Error(
+      `chapterId 指向的章节不属于本书：id=${chapterId} 的 book_id=${String(row.book_id)}，与 book_id=${bookId} 不一致`,
+    );
+  }
+  return chapterId;
+}
+
+/**
+ * 列出某本书的全部时间线事件：sort_order 升序，同值再按 id 升序。
+ * @param {number} bookId
+ * @returns {Array<Record<string, unknown>>} camelCase 行（id / bookId / title / timeLabel /
+ *   description / sortOrder / chapterId / createdAt / updatedAt）
+ */
+export function listTimelineEvents(bookId) {
+  const db = getDb();
+  return mapRows(
+    db
+      .prepare('SELECT * FROM timeline_events WHERE book_id = ? ORDER BY sort_order ASC, id ASC')
+      .all(bookId),
+  );
+}
+
+/**
+ * 按 id 取单条时间线事件。
+ * @param {number} id
+ * @returns {Record<string, unknown> | undefined} 不存在时返回 undefined
+ */
+export function getTimelineEvent(id) {
+  const db = getDb();
+  return mapRow(db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(id));
+}
+
+/**
+ * 为某本书新建一条时间线事件。
+ *
+ * 校验（全部在 SQL 之前完成，任一失败都不写库）：
+ *   - title 必填，trim 后非空；
+ *   - sortOrder 必须是整数，缺省 0；
+ *   - chapterId 传了就必须是正整数、存在且属于同一本书；传 null / 空串表示不关联章节。
+ *
+ * @param {number} bookId 所属书籍 id
+ * @param {{ title: string, timeLabel?: string|null, description?: string|null,
+ *   sortOrder?: number, chapterId?: number|null }} input
+ * @returns {Record<string, unknown>} 新建的 camelCase 行
+ * @throws {Error} 校验失败 / 书不存在时抛出（不写库）
+ */
+export function createTimelineEvent(bookId, input) {
+  const data = /** @type {Record<string, unknown>} */ (
+    input !== null && typeof input === 'object' ? input : {}
+  );
+  const title = requireTimelineTitle(data.title);
+  const sortOrder = requireSortOrder(data.sortOrder);
+  const timeLabel = optionalText(data.timeLabel);
+  const description = optionalText(data.description);
+
+  const db = getDb();
+  if (db.prepare('SELECT id FROM books WHERE id = ?').get(bookId) === undefined) {
+    throw new Error(`书籍不存在：id=${String(bookId)}`);
+  }
+  const chapterId = requireChapterInBook(db, data.chapterId, bookId);
+
+  const info = db
+    .prepare(
+      `INSERT INTO timeline_events
+         (book_id, title, time_label, description, sort_order, chapter_id,
+          created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
+    )
+    .run(bookId, title, timeLabel, description, sortOrder, chapterId);
+  return mapRow(
+    db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(info.lastInsertRowid),
+  );
+}
+
+/**
+ * 局部更新一条时间线事件：**只**更新 patch 中出现的
+ * title / timeLabel / description / sortOrder / chapterId，并始终刷新 updated_at。
+ *
+ * title 传了就必须 trim 后非空；sortOrder 传了就必须是整数；
+ * chapterId 传 null 表示解除章节关联，传其它值必须是本书的章节；
+ * bookId 不可通过 PATCH 修改，其它字段一律忽略。
+ *
+ * @param {number} id 事件 id
+ * @param {{ title?: string, timeLabel?: string|null, description?: string|null,
+ *   sortOrder?: number, chapterId?: number|null }} patch
+ * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行；
+ *   id 不存在时返回 undefined
+ * @throws {Error} 入参非法（title 空白 / sortOrder 非整数 / 章节不存在或跨书）时抛出（不写库）
+ */
+export function updateTimelineEvent(id, patch = {}) {
+  const data = /** @type {Record<string, unknown>} */ (
+    patch !== null && typeof patch === 'object' ? patch : {}
+  );
+  const db = getDb();
+  const current = /** @type {{ book_id?: unknown } | undefined} */ (
+    db.prepare('SELECT book_id FROM timeline_events WHERE id = ?').get(id)
+  );
+  if (current === undefined) return undefined;
+  const bookId = Number(current.book_id);
+
+  /** @type {Record<string, unknown>} */
+  const normalized = {};
+  if (data.title !== undefined) normalized.title = requireTimelineTitle(data.title);
+  if (data.timeLabel !== undefined) normalized.timeLabel = optionalText(data.timeLabel);
+  if (data.description !== undefined) normalized.description = optionalText(data.description);
+  if (data.sortOrder !== undefined) normalized.sortOrder = requireSortOrder(data.sortOrder);
+  if (data.chapterId !== undefined) {
+    normalized.chapterId = requireChapterInBook(db, data.chapterId, bookId);
+  }
+
+  const { columns, values } = pickColumns(normalized, [
+    'title',
+    'timeLabel',
+    'description',
+    'sortOrder',
+    'chapterId',
+  ]);
+  if (columns.length === 0) {
+    return mapRow(db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(id));
+  }
+  const assignments = columns.map((column) => `${column} = ?`);
+  assignments.push("updated_at = datetime('now')");
+  db.prepare(`UPDATE timeline_events SET ${assignments.join(', ')} WHERE id = ?`).run(
+    ...values,
+    id,
+  );
+  return mapRow(db.prepare('SELECT * FROM timeline_events WHERE id = ?').get(id));
+}
+
+/**
+ * 删除一条时间线事件。
+ * @param {number} id
+ * @returns {number} 被删除的行数（0 表示该 id 不存在）
+ */
+export function deleteTimelineEvent(id) {
+  const db = getDb();
+  return db.prepare('DELETE FROM timeline_events WHERE id = ?').run(id).changes;
 }
 
 /**

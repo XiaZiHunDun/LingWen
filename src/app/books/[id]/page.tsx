@@ -5,6 +5,22 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
 import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
+import {
+  CHARACTER_STATUSES,
+  characterFormValues,
+  characterStatusLabel,
+  diffCharacterInput,
+  normalizeCharacterInput,
+} from '../../../lib/character-form.js';
+import {
+  characterNameIndex,
+  diffRelationInput,
+  filterRelationsByCharacters,
+  normalizeRelationInput,
+  relationEndpointName,
+  relationFormValues,
+  relationSummary,
+} from '../../../lib/character-relation.js';
 
 interface Book {
   id: number;
@@ -53,6 +69,74 @@ interface BibleItem {
   /** 别名：GET 返回数组（string[]），字段缺省时按 [] 处理（旧数据 / 未设置别名）。 */
   aliases?: string[];
 }
+
+/** 人物卡（GET /api/books/[id]/characters 的 characters 元素）。 */
+interface Character {
+  id: number;
+  bookId: number;
+  name: string;
+  /** 逗号分隔文本，未设置为 null。 */
+  aliases: string | null;
+  role: string | null;
+  description: string | null;
+  /** 'active' 在场 / 'archived' 归档。 */
+  status: string;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** 人物表单草稿（新增与行内编辑共用同一形状；aliases 是逗号分隔原文）。 */
+interface CharacterDraft {
+  name: string;
+  aliases: string;
+  role: string;
+  description: string;
+  status: string;
+}
+
+const EMPTY_CHARACTER_DRAFT: CharacterDraft = {
+  name: '',
+  aliases: '',
+  role: '',
+  description: '',
+  status: 'active',
+};
+
+/**
+ * 人物关系（GET /api/books/[id]/character-relations 的 relations 元素）。
+ * 两端人物不可改写，PATCH 只支持 relationType / description。
+ */
+interface CharacterRelation {
+  id: number;
+  bookId: number;
+  fromCharacterId: number;
+  toCharacterId: number;
+  relationType: string;
+  description: string | null;
+  createdAt: string | null;
+  updatedAt: string | null;
+}
+
+/** 新增关系表单草稿：两端用下拉框，value 是字符串（提交前由 normalizeRelationInput 转数字）。 */
+interface RelationCreateDraft {
+  fromCharacterId: string;
+  toCharacterId: string;
+  relationType: string;
+  description: string;
+}
+
+/** 关系行内编辑草稿：只有 PATCH 允许的两个字段。 */
+interface RelationDraft {
+  relationType: string;
+  description: string;
+}
+
+const EMPTY_RELATION_CREATE_DRAFT: RelationCreateDraft = {
+  fromCharacterId: '',
+  toCharacterId: '',
+  relationType: '',
+  description: '',
+};
 
 interface CheckStats {
   chapterCount: number;
@@ -1177,6 +1261,298 @@ export default function BookDetailPage() {
       setActionError(toMessage(err));
     } finally {
       setCreating(false);
+    }
+  };
+
+  // 人物卡：列表 / 新增表单 / 行内编辑草稿 / 进行中标记 / 区块内错误。
+  const [characters, setCharacters] = useState<Character[]>([]);
+  const [charactersLoading, setCharactersLoading] = useState(false);
+  const [characterError, setCharacterError] = useState<string | null>(null);
+  const [newCharacter, setNewCharacter] = useState<CharacterDraft>(EMPTY_CHARACTER_DRAFT);
+  const [addingCharacter, setAddingCharacter] = useState(false);
+  const [editingCharacterId, setEditingCharacterId] = useState<number | null>(null);
+  const [characterDraft, setCharacterDraft] = useState<CharacterDraft>(EMPTY_CHARACTER_DRAFT);
+  const [savingCharacterId, setSavingCharacterId] = useState<number | null>(null);
+  const [deletingCharacterId, setDeletingCharacterId] = useState<number | null>(null);
+
+  /** 重新拉取本书人物列表（新增 / 删除失败时也可用来对齐服务端）。 */
+  const refreshCharacters = useCallback(async () => {
+    const data = await getJson<{ characters: Character[] }>(`/api/books/${bookId}/characters`);
+    setCharacters(Array.isArray(data.characters) ? data.characters : []);
+  }, [bookId]);
+
+  // 进入页面（以及整书刷新）时拉一次人物列表；失败只在「人物」区块内提示，不影响整页。
+  useEffect(() => {
+    let cancelled = false;
+    setCharactersLoading(true);
+    void getJson<{ characters: Character[] }>(`/api/books/${bookId}/characters`)
+      .then((data) => {
+        if (cancelled) return;
+        setCharacters(Array.isArray(data.characters) ? data.characters : []);
+        setCharacterError(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setCharacterError(toMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setCharactersLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, reloadKey]);
+
+  /** 新增人物：前端先归一校验，POST 成功后把返回行插入本地列表并清空表单。 */
+  const handleAddCharacter = async () => {
+    const normalized = normalizeCharacterInput(newCharacter);
+    if (!normalized.ok) {
+      setCharacterError(normalized.error);
+      return;
+    }
+    setCharacterError(null);
+    setAddingCharacter(true);
+    try {
+      const res = await fetch(`/api/books/${bookId}/characters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(normalized.value),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json()) as { character?: Character };
+      const created = data.character;
+      if (created !== undefined && created !== null) {
+        setCharacters((prev) => [...prev, created]);
+      }
+      setNewCharacter(EMPTY_CHARACTER_DRAFT);
+      showNotice('人物已添加');
+    } catch (err) {
+      setCharacterError(toMessage(err));
+    } finally {
+      setAddingCharacter(false);
+    }
+  };
+
+  /** 进入某个人物的编辑态，把服务端当前值填进草稿。 */
+  const startEditCharacter = (row: Character) => {
+    setCharacterError(null);
+    setEditingCharacterId(row.id);
+    setCharacterDraft(characterFormValues(row));
+  };
+
+  /** 保存行内编辑：只把真正改动的字段 PATCH 上去。 */
+  const handleSaveCharacter = async (row: Character) => {
+    const normalized = normalizeCharacterInput(characterDraft);
+    if (!normalized.ok) {
+      setCharacterError(normalized.error);
+      return;
+    }
+    const patch = diffCharacterInput(characterFormValues(row), characterDraft);
+    if (Object.keys(patch).length === 0) {
+      setEditingCharacterId(null);
+      setCharacterError(null);
+      showNotice('人物没有改动');
+      return;
+    }
+    setCharacterError(null);
+    setSavingCharacterId(row.id);
+    try {
+      const res = await fetch(`/api/characters/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json()) as { character?: Character };
+      const updated = data.character;
+      if (updated !== undefined && updated !== null) {
+        setCharacters((prev) => prev.map((item) => (item.id === row.id ? updated : item)));
+      }
+      setEditingCharacterId(null);
+      showNotice('人物已保存');
+    } catch (err) {
+      setCharacterError(toMessage(err));
+    } finally {
+      setSavingCharacterId(null);
+    }
+  };
+
+  /** 删除人物：先二次确认，DELETE 成功后从本地列表移除。 */
+  const handleDeleteCharacter = async (row: Character) => {
+    const confirmed = window.confirm(`确定删除人物「${row.name}」吗？删除后不可恢复。`);
+    if (!confirmed) return;
+    setCharacterError(null);
+    setDeletingCharacterId(row.id);
+    try {
+      const res = await fetch(`/api/characters/${row.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      setCharacters((prev) => prev.filter((item) => item.id !== row.id));
+      if (editingCharacterId === row.id) setEditingCharacterId(null);
+      showNotice('人物已删除');
+    } catch (err) {
+      setCharacterError(toMessage(err));
+    } finally {
+      setDeletingCharacterId(null);
+    }
+  };
+
+  // 人物关系：列表 / 新增表单 / 行内编辑草稿 / 进行中标记 / 子区块内错误。
+  const [relations, setRelations] = useState<CharacterRelation[]>([]);
+  const [relationsLoading, setRelationsLoading] = useState(false);
+  const [relationError, setRelationError] = useState<string | null>(null);
+  const [newRelation, setNewRelation] = useState<RelationCreateDraft>(
+    EMPTY_RELATION_CREATE_DRAFT,
+  );
+  const [addingRelation, setAddingRelation] = useState(false);
+  const [editingRelationId, setEditingRelationId] = useState<number | null>(null);
+  const [relationDraft, setRelationDraft] = useState<RelationDraft>({
+    relationType: '',
+    description: '',
+  });
+  const [savingRelationId, setSavingRelationId] = useState<number | null>(null);
+  const [deletingRelationId, setDeletingRelationId] = useState<number | null>(null);
+
+  /** 重新拉取本书人物关系（删除人物 / 失败后对齐服务端用）。 */
+  const refreshRelations = useCallback(async () => {
+    const data = await getJson<{ relations: CharacterRelation[] }>(
+      `/api/books/${bookId}/character-relations`,
+    );
+    setRelations(Array.isArray(data.relations) ? data.relations : []);
+  }, [bookId]);
+
+  // 进入页面（以及整书刷新）时拉一次关系列表（与人物列表并行）；
+  // 先清空本地关系与编辑态，避免切书 / 刷新时上一本书的数据串进来。
+  // 失败只在「人物关系」子区块内提示，不影响整页。
+  useEffect(() => {
+    let cancelled = false;
+    setRelations([]);
+    setRelationError(null);
+    setEditingRelationId(null);
+    setRelationsLoading(true);
+    void getJson<{ relations: CharacterRelation[] }>(`/api/books/${bookId}/character-relations`)
+      .then((data) => {
+        if (cancelled) return;
+        setRelations(Array.isArray(data.relations) ? data.relations : []);
+        setRelationError(null);
+      })
+      .catch((err) => {
+        if (!cancelled) setRelationError(toMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setRelationsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId, reloadKey]);
+
+  /** 人物 id → 姓名查找表：关系行渲染时把端点 id 映射成人名（找不到回退 #id）。 */
+  const characterNames = useMemo(() => characterNameIndex(characters), [characters]);
+
+  // 切换到另一本书时清空「新增关系」表单，避免把上一本书选中的两端 id 带到新书。
+  useEffect(() => {
+    setNewRelation(EMPTY_RELATION_CREATE_DRAFT);
+  }, [bookId]);
+  /** 端点人物已不存在的关系不渲染：人物删除后关系立即从列表消失。 */
+  const visibleRelations = useMemo(
+    () => filterRelationsByCharacters(relations, characters),
+    [relations, characters],
+  );
+
+  /** 新增人物关系：前端先校验归一，POST 成功后把返回行插入本地列表并清空表单。 */
+  const handleAddRelation = async () => {
+    const normalized = normalizeRelationInput({
+      fromCharacterId: newRelation.fromCharacterId,
+      toCharacterId: newRelation.toCharacterId,
+      relationType: newRelation.relationType,
+      description: newRelation.description,
+    });
+    if (!normalized.ok) {
+      setRelationError(normalized.error);
+      return;
+    }
+    setRelationError(null);
+    setAddingRelation(true);
+    try {
+      const res = await fetch(`/api/books/${bookId}/character-relations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(normalized.value),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json()) as { relation?: CharacterRelation };
+      const created = data.relation;
+      if (created !== undefined && created !== null) {
+        setRelations((prev) => [...prev, created]);
+      }
+      setNewRelation(EMPTY_RELATION_CREATE_DRAFT);
+      showNotice('人物关系已添加');
+    } catch (err) {
+      setRelationError(toMessage(err));
+    } finally {
+      setAddingRelation(false);
+    }
+  };
+
+  /** 进入某条关系的编辑态，把服务端当前值填进草稿。 */
+  const startEditRelation = (row: CharacterRelation) => {
+    setRelationError(null);
+    setEditingRelationId(row.id);
+    setRelationDraft(relationFormValues(row));
+  };
+
+  /** 保存关系行内编辑：只把真正改动的 relationType / description PATCH 上去。 */
+  const handleSaveRelation = async (row: CharacterRelation) => {
+    if (relationDraft.relationType.trim() === '') {
+      setRelationError('关系类型不能为空');
+      return;
+    }
+    const patch = diffRelationInput(relationFormValues(row), relationDraft);
+    if (Object.keys(patch).length === 0) {
+      setEditingRelationId(null);
+      setRelationError(null);
+      showNotice('人物关系没有改动');
+      return;
+    }
+    setRelationError(null);
+    setSavingRelationId(row.id);
+    try {
+      const res = await fetch(`/api/character-relations/${row.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(patch),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json()) as { relation?: CharacterRelation };
+      const updated = data.relation;
+      if (updated !== undefined && updated !== null) {
+        setRelations((prev) => prev.map((item) => (item.id === row.id ? updated : item)));
+      }
+      setEditingRelationId(null);
+      showNotice('人物关系已保存');
+    } catch (err) {
+      setRelationError(toMessage(err));
+    } finally {
+      setSavingRelationId(null);
+    }
+  };
+
+  /** 删除人物关系：先二次确认，DELETE 成功后从本地列表移除。 */
+  const handleDeleteRelation = async (row: CharacterRelation) => {
+    const summary = relationSummary(row, characterNames);
+    const confirmed = window.confirm(`确定删除关系「${summary}」吗？删除后不可恢复。`);
+    if (!confirmed) return;
+    setRelationError(null);
+    setDeletingRelationId(row.id);
+    try {
+      const res = await fetch(`/api/character-relations/${row.id}`, { method: 'DELETE' });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      setRelations((prev) => prev.filter((item) => item.id !== row.id));
+      if (editingRelationId === row.id) setEditingRelationId(null);
+      showNotice('人物关系已删除');
+    } catch (err) {
+      setRelationError(toMessage(err));
+    } finally {
+      setDeletingRelationId(null);
     }
   };
 
@@ -3934,6 +4310,468 @@ export default function BookDetailPage() {
               )}
             </div>
           ) : null}
+        </div>
+
+        <div className="panel stack">
+          <h2>人物</h2>
+          {characterError !== null ? <div className="issue-error">{characterError}</div> : null}
+          {charactersLoading ? <p className="muted">正在加载人物…</p> : null}
+          {!charactersLoading && characters.length === 0 ? (
+            <p className="empty">还没有人物卡。先新增一位主角或配角，写作时方便随时对照。</p>
+          ) : null}
+          {characters.length > 0 ? (
+            <ul className="list-clean stack character-list">
+              {characters.map((row) => {
+                const editing = editingCharacterId === row.id;
+                const saving = savingCharacterId === row.id;
+                const deleting = deletingCharacterId === row.id;
+                const busy = saving || deleting;
+                return (
+                  <li key={row.id} className="character-list-item">
+                    {editing ? (
+                      <div className="stack character-edit">
+                        <label className="character-field">
+                          <span className="character-field-label">名称</span>
+                          <input
+                            className="input"
+                            aria-label="编辑人物名称"
+                            value={characterDraft.name}
+                            onChange={(event) =>
+                              setCharacterDraft((prev) => ({ ...prev, name: event.target.value }))
+                            }
+                            disabled={busy}
+                          />
+                        </label>
+                        <label className="character-field">
+                          <span className="character-field-label">别名（逗号分隔）</span>
+                          <input
+                            className="input"
+                            aria-label="编辑人物别名"
+                            placeholder="多个别名用逗号分隔"
+                            value={characterDraft.aliases}
+                            onChange={(event) =>
+                              setCharacterDraft((prev) => ({ ...prev, aliases: event.target.value }))
+                            }
+                            disabled={busy}
+                          />
+                        </label>
+                        <label className="character-field">
+                          <span className="character-field-label">身份</span>
+                          <input
+                            className="input"
+                            aria-label="编辑人物身份"
+                            value={characterDraft.role}
+                            onChange={(event) =>
+                              setCharacterDraft((prev) => ({ ...prev, role: event.target.value }))
+                            }
+                            disabled={busy}
+                          />
+                        </label>
+                        <label className="character-field">
+                          <span className="character-field-label">状态</span>
+                          <select
+                            className="input"
+                            aria-label="编辑人物状态"
+                            value={characterDraft.status}
+                            onChange={(event) =>
+                              setCharacterDraft((prev) => ({ ...prev, status: event.target.value }))
+                            }
+                            disabled={busy}
+                          >
+                            {CHARACTER_STATUSES.map((status) => (
+                              <option key={status} value={status}>
+                                {characterStatusLabel(status)}
+                              </option>
+                            ))}
+                          </select>
+                        </label>
+                        <label className="character-field">
+                          <span className="character-field-label">描述</span>
+                          <textarea
+                            className="textarea"
+                            aria-label="编辑人物描述"
+                            rows={3}
+                            value={characterDraft.description}
+                            onChange={(event) =>
+                              setCharacterDraft((prev) => ({
+                                ...prev,
+                                description: event.target.value,
+                              }))
+                            }
+                            disabled={busy}
+                          />
+                        </label>
+                        <div className="character-actions">
+                          <button
+                            type="button"
+                            className="btn btn-primary"
+                            onClick={() => {
+                              void handleSaveCharacter(row);
+                            }}
+                            disabled={busy}
+                          >
+                            {saving ? '保存中…' : '保存'}
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              setEditingCharacterId(null);
+                              setCharacterError(null);
+                            }}
+                            disabled={busy}
+                          >
+                            取消
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      <>
+                        <div className="character-head">
+                          <span className="character-name" title={row.name}>
+                            {row.name}
+                          </span>
+                          <span
+                            className={
+                              row.status === 'archived'
+                                ? 'character-status is-archived'
+                                : 'character-status'
+                            }
+                          >
+                            {characterStatusLabel(row.status)}
+                          </span>
+                          {row.role !== null && row.role.trim() !== '' ? (
+                            <span className="character-role" title={row.role}>
+                              {row.role}
+                            </span>
+                          ) : null}
+                        </div>
+                        {row.aliases !== null && row.aliases.trim() !== '' ? (
+                          <p className="muted character-aliases">别名：{row.aliases}</p>
+                        ) : null}
+                        {row.description !== null && row.description.trim() !== '' ? (
+                          <p className="character-desc">{row.description}</p>
+                        ) : null}
+                        <div className="character-actions">
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => startEditCharacter(row)}
+                            disabled={busy}
+                          >
+                            编辑
+                          </button>
+                          <button
+                            type="button"
+                            className="btn"
+                            onClick={() => {
+                              void handleDeleteCharacter(row);
+                            }}
+                            disabled={busy}
+                          >
+                            {deleting ? '删除中…' : '删除'}
+                          </button>
+                        </div>
+                      </>
+                    )}
+                  </li>
+                );
+              })}
+            </ul>
+          ) : null}
+          <div className="stack character-create">
+            <h3 className="character-create-title">新增人物</h3>
+            <label className="character-field">
+              <span className="character-field-label">名称（必填）</span>
+              <input
+                className="input"
+                aria-label="人物名称"
+                placeholder="角色名"
+                value={newCharacter.name}
+                onChange={(event) =>
+                  setNewCharacter((prev) => ({ ...prev, name: event.target.value }))
+                }
+                disabled={addingCharacter}
+              />
+            </label>
+            <label className="character-field">
+              <span className="character-field-label">别名（逗号分隔）</span>
+              <input
+                className="input"
+                aria-label="人物别名"
+                placeholder="多个别名用逗号分隔"
+                value={newCharacter.aliases}
+                onChange={(event) =>
+                  setNewCharacter((prev) => ({ ...prev, aliases: event.target.value }))
+                }
+                disabled={addingCharacter}
+              />
+            </label>
+            <label className="character-field">
+              <span className="character-field-label">身份</span>
+              <input
+                className="input"
+                aria-label="人物身份"
+                placeholder="主角 / 对手 / 配角"
+                value={newCharacter.role}
+                onChange={(event) =>
+                  setNewCharacter((prev) => ({ ...prev, role: event.target.value }))
+                }
+                disabled={addingCharacter}
+              />
+            </label>
+            <label className="character-field">
+              <span className="character-field-label">状态</span>
+              <select
+                className="input"
+                aria-label="人物状态"
+                value={newCharacter.status}
+                onChange={(event) =>
+                  setNewCharacter((prev) => ({ ...prev, status: event.target.value }))
+                }
+                disabled={addingCharacter}
+              >
+                {CHARACTER_STATUSES.map((status) => (
+                  <option key={status} value={status}>
+                    {characterStatusLabel(status)}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="character-field">
+              <span className="character-field-label">描述</span>
+              <textarea
+                className="textarea"
+                aria-label="人物描述"
+                rows={3}
+                placeholder="外貌、性格、动机……"
+                value={newCharacter.description}
+                onChange={(event) =>
+                  setNewCharacter((prev) => ({ ...prev, description: event.target.value }))
+                }
+                disabled={addingCharacter}
+              />
+            </label>
+            <button
+              type="button"
+              className="btn btn-primary"
+              onClick={() => {
+                void handleAddCharacter();
+              }}
+              disabled={addingCharacter}
+            >
+              {addingCharacter ? '添加中…' : '添加人物'}
+            </button>
+          </div>
+
+          <div className="stack character-relations">
+            <h3 className="character-create-title">人物关系</h3>
+            <p className="muted character-relations-hint">
+              用「甲 → 关系类型 → 乙」记录角色间的羁绊，例如「林砚 → 同门 → 苏晚」。
+            </p>
+            {relationError !== null ? <div className="issue-error">{relationError}</div> : null}
+            {relationsLoading ? <p className="muted">正在加载人物关系…</p> : null}
+            {!relationsLoading && visibleRelations.length === 0 ? (
+              <p className="empty">
+                {characters.length < 2
+                  ? '还没有人物关系。先添加两位以上人物，再来记录他们之间的关系。'
+                  : '还没有人物关系。在下方选好两端人物、填上关系类型，就能记录第一条。'}
+              </p>
+            ) : null}
+            {visibleRelations.length > 0 ? (
+              <ul className="list-clean stack relation-list">
+                {visibleRelations.map((row) => {
+                  const editing = editingRelationId === row.id;
+                  const saving = savingRelationId === row.id;
+                  const deleting = deletingRelationId === row.id;
+                  const busy = saving || deleting;
+                  return (
+                    <li key={row.id} className="relation-list-item">
+                      {editing ? (
+                        <div className="stack character-edit">
+                          <label className="character-field">
+                            <span className="character-field-label">关系类型（必填）</span>
+                            <input
+                              className="input"
+                              aria-label="编辑关系类型"
+                              value={relationDraft.relationType}
+                              onChange={(event) =>
+                                setRelationDraft((prev) => ({
+                                  ...prev,
+                                  relationType: event.target.value,
+                                }))
+                              }
+                              disabled={busy}
+                            />
+                          </label>
+                          <label className="character-field">
+                            <span className="character-field-label">描述</span>
+                            <textarea
+                              className="textarea"
+                              aria-label="编辑关系描述"
+                              rows={3}
+                              value={relationDraft.description}
+                              onChange={(event) =>
+                                setRelationDraft((prev) => ({
+                                  ...prev,
+                                  description: event.target.value,
+                                }))
+                              }
+                              disabled={busy}
+                            />
+                          </label>
+                          <div className="character-actions">
+                            <button
+                              type="button"
+                              className="btn btn-primary"
+                              onClick={() => {
+                                void handleSaveRelation(row);
+                              }}
+                              disabled={busy}
+                            >
+                              {saving ? '保存中…' : '保存'}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                setEditingRelationId(null);
+                                setRelationError(null);
+                              }}
+                              disabled={busy}
+                            >
+                              取消
+                            </button>
+                          </div>
+                        </div>
+                      ) : (
+                        <>
+                          <div className="relation-head">
+                            <span className="relation-endpoint" title={relationSummary(row, characterNames)}>
+                              {relationEndpointName(characterNames, row.fromCharacterId)}
+                            </span>
+                            <span className="relation-arrow" aria-hidden="true">
+                              →
+                            </span>
+                            <span className="relation-type">
+                              {row.relationType.trim() === '' ? '未填写关系' : row.relationType}
+                            </span>
+                            <span className="relation-arrow" aria-hidden="true">
+                              →
+                            </span>
+                            <span className="relation-endpoint" title={relationSummary(row, characterNames)}>
+                              {relationEndpointName(characterNames, row.toCharacterId)}
+                            </span>
+                          </div>
+                          {row.description !== null && row.description.trim() !== '' ? (
+                            <p className="muted relation-desc">{row.description}</p>
+                          ) : null}
+                          <div className="character-actions">
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => startEditRelation(row)}
+                              disabled={busy}
+                            >
+                              编辑
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                void handleDeleteRelation(row);
+                              }}
+                              disabled={busy}
+                            >
+                              {deleting ? '删除中…' : '删除'}
+                            </button>
+                          </div>
+                        </>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : null}
+            <div className="stack character-create">
+              <h3 className="character-create-title">新增关系</h3>
+              <label className="character-field">
+                <span className="character-field-label">起点人物（必填）</span>
+                <select
+                  className="input"
+                  aria-label="关系起点人物"
+                  value={newRelation.fromCharacterId}
+                  onChange={(event) =>
+                    setNewRelation((prev) => ({ ...prev, fromCharacterId: event.target.value }))
+                  }
+                  disabled={addingRelation || characters.length === 0}
+                >
+                  <option value="">请选择人物</option>
+                  {characters.map((character) => (
+                    <option key={character.id} value={String(character.id)}>
+                      {character.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="character-field">
+                <span className="character-field-label">终点人物（必填）</span>
+                <select
+                  className="input"
+                  aria-label="关系终点人物"
+                  value={newRelation.toCharacterId}
+                  onChange={(event) =>
+                    setNewRelation((prev) => ({ ...prev, toCharacterId: event.target.value }))
+                  }
+                  disabled={addingRelation || characters.length === 0}
+                >
+                  <option value="">请选择人物</option>
+                  {characters.map((character) => (
+                    <option key={character.id} value={String(character.id)}>
+                      {character.name}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className="character-field">
+                <span className="character-field-label">关系类型（必填）</span>
+                <input
+                  className="input"
+                  aria-label="关系类型"
+                  placeholder="同门 / 宿敌 / 母女……"
+                  value={newRelation.relationType}
+                  onChange={(event) =>
+                    setNewRelation((prev) => ({ ...prev, relationType: event.target.value }))
+                  }
+                  disabled={addingRelation}
+                />
+              </label>
+              <label className="character-field">
+                <span className="character-field-label">描述</span>
+                <textarea
+                  className="textarea"
+                  aria-label="关系描述"
+                  rows={3}
+                  placeholder="这段关系的来由、当前状态……"
+                  value={newRelation.description}
+                  onChange={(event) =>
+                    setNewRelation((prev) => ({ ...prev, description: event.target.value }))
+                  }
+                  disabled={addingRelation}
+                />
+              </label>
+              <button
+                type="button"
+                className="btn btn-primary"
+                onClick={() => {
+                  void handleAddRelation();
+                }}
+                disabled={addingRelation || characters.length === 0}
+              >
+                {addingRelation ? '添加中…' : '添加关系'}
+              </button>
+            </div>
+          </div>
         </div>
 
         <div className="panel stack">
