@@ -585,6 +585,63 @@ export function updateChapter(id, patch) {
   return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
 }
 
+/**
+ * 卷名归一（与路由层 normalizeVolume 同口径）：字符串去首尾空白；
+ * 空串 / 非字符串（含 null/undefined）一律视为「无卷」= null。
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function toVolumeName(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
+
+/**
+ * 整书卷重命名：把某本书里 volume 等于 from 的所有章节改成 to。
+ * 卷归属变更算一次编辑，因此同时刷新 updated_at（沿用 datetime('now') 口径）。
+ * @param {number} bookId 书籍 id
+ * @param {string} from 原卷名（非字符串或 trim 后为空 → 直接返回 0，不改任何行）
+ * @param {string|null} to 新卷名（字符串 trim；空串 / 非字符串一律按 null = 清除卷）
+ * @returns {number} 被更新的行数（changes）
+ */
+export function renameVolume(bookId, from, to) {
+  if (typeof from !== 'string') return 0;
+  const source = from.trim();
+  if (source === '') return 0;
+  const target = toVolumeName(to);
+  const db = getDb();
+  const info = db
+    .prepare("UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE book_id = ? AND volume = ?")
+    .run(target, bookId, source);
+  return info.changes;
+}
+
+/**
+ * 批量设置若干章节的卷归属：逐条 UPDATE，只统计真正被改到的行数。
+ * 不属于 bookId 的 id、以及不存在的 id 会被 SQL 的 WHERE 条件自然跳过（不报错）。
+ * 卷归属变更算一次编辑，因此同时刷新 updated_at（沿用 datetime('now') 口径）。
+ * @param {number} bookId 书籍 id
+ * @param {Array<number>} chapterIds 章节 id 列表（非数组或空数组 → 直接返回 0）
+ * @param {string|null} volume 目标卷名（字符串 trim；空串 / 非字符串一律按 null = 清除卷）
+ * @returns {number} 实际更新的条数（changes > 0 的条目数）
+ */
+export function setChaptersVolume(bookId, chapterIds, volume) {
+  if (!Array.isArray(chapterIds)) return 0;
+  if (chapterIds.length === 0) return 0;
+  const target = toVolumeName(volume);
+  const db = getDb();
+  const statement = db.prepare(
+    "UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE id = ? AND book_id = ?",
+  );
+  const updateOne = db.transaction((chapterId) => statement.run(target, chapterId, bookId).changes > 0);
+  let updated = 0;
+  for (const chapterId of chapterIds) {
+    if (updateOne(chapterId)) updated += 1;
+  }
+  return updated;
+}
+
 /* ------------------------------------------------------------------ *
  * 写作日历 / 每日目标（writing_sessions + app_settings）
  * ------------------------------------------------------------------ */

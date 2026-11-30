@@ -659,6 +659,10 @@ code {
 }
 
 .volume-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   margin: 10px 0 2px;
   font-size: 12px;
   font-weight: 600;

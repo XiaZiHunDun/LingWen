@@ -6,11 +6,22 @@ import {
   getChapter,
   listChapters,
   recordWritingDelta,
+  setChaptersVolume,
 } from '@/lib/repo.js';
 import { countWords } from '@/lib/wordcount.js';
 
 /** 单次批量操作允许的最大条目数（防止误传超大数组拖垮请求）。 */
 const MAX_BATCH_SIZE = 200;
+
+/**
+ * 卷名归一（与 chapters/route.ts 的 normalizeVolume 同口径）：
+ * 仅字符串去首尾空白；空串 / 非字符串一律按 null（无卷）处理。
+ */
+function normalizeVolume(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  return trimmed === '' ? null : trimmed;
+}
 
 /** 解析路由段的 id：必须是有限整数，否则返回 null（调用方回 400）。 */
 function parseId(raw: string): number | null {
@@ -93,9 +104,9 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const action = body.action;
-    if (action !== 'delete' && action !== 'create-from-outline') {
+    if (action !== 'delete' && action !== 'create-from-outline' && action !== 'set-volume') {
       return NextResponse.json(
-        { error: "action 非法：仅支持 'delete' / 'create-from-outline'" },
+        { error: "action 非法：仅支持 'delete' / 'create-from-outline' / 'set-volume'" },
         { status: 400 },
       );
     }
@@ -142,6 +153,35 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         if (removeOne(chapterId)) deleted += 1;
       }
       return NextResponse.json({ deleted, skipped: chapterIds.length - deleted });
+    }
+
+    // ------------------------------------------------------------------ *
+    // action = 'set-volume'：批量设置卷归属
+    // ------------------------------------------------------------------ *
+    if (action === 'set-volume') {
+      const chapterIds = parseIdList(body.chapterIds);
+      if (chapterIds === null) {
+        return NextResponse.json(
+          { error: 'chapterIds 非法：必须是正整数数组' },
+          { status: 400 },
+        );
+      }
+      if (chapterIds.length > MAX_BATCH_SIZE) {
+        return NextResponse.json(
+          { error: `chapterIds 过多：单次最多 ${MAX_BATCH_SIZE} 条` },
+          { status: 400 },
+        );
+      }
+      if (chapterIds.length === 0) {
+        return NextResponse.json({ updated: 0, skipped: 0 });
+      }
+      const rawVolume = body.volume;
+      if (rawVolume !== null && typeof rawVolume !== 'string') {
+        return NextResponse.json({ error: 'volume 必须是字符串或 null' }, { status: 400 });
+      }
+      const volume = normalizeVolume(rawVolume);
+      const updated = setChaptersVolume(bookId, chapterIds, volume);
+      return NextResponse.json({ updated, skipped: chapterIds.length - updated });
     }
 
     // ------------------------------------------------------------------ *

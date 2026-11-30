@@ -1505,6 +1505,93 @@ export default function BookDetailPage() {
     }
   };
 
+  // 批量设卷：POST /api/books/[id]/chapters/batch（action='set-volume'）。
+  // 留空表示清除卷；当前编辑中的章节命中时同步编辑区与保存基线，避免旧卷被自动保存写回。
+  const handleBatchSetVolume = async () => {
+    const ids = Array.from(selectedChapterIds);
+    if (ids.length === 0) {
+      setActionError('请先勾选要设置卷的章节');
+      return;
+    }
+    if (batchBusy || orderBusy) return;
+    const input = window.prompt(`把选中的 ${ids.length} 个章节归入哪个卷？（留空=清除卷）`, editVolume);
+    if (input === null) return;
+    const volume = input.trim() === '' ? null : input.trim();
+    setBatchBusy(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/books/${bookId}/chapters/batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'set-volume', chapterIds: ids, volume }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const payload = (await res.json().catch(() => ({}))) as {
+        updated?: number;
+        skipped?: number;
+      };
+      const updated = typeof payload.updated === 'number' ? payload.updated : 0;
+      const skipped = typeof payload.skipped === 'number' ? payload.skipped : 0;
+      const list = await refreshChapters();
+      const currentId = selectedIdRef.current ?? selectedId;
+      if (currentId !== null && ids.includes(currentId)) {
+        const current = list.find((item) => item.id === currentId);
+        const nextVolume = current?.volume ?? '';
+        setEditVolume(nextVolume);
+        savedChapterRef.current = { ...savedChapterRef.current, volume: nextVolume };
+        setSaveState('saved');
+      }
+      showNotice(
+        skipped > 0
+          ? `已设置 ${updated} 个章节的卷，跳过 ${skipped} 个`
+          : `已设置 ${updated} 个章节的卷`,
+      );
+    } catch (err) {
+      setActionError(toMessage(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
+  // 整书卷重命名：PATCH /api/books/[id]/volumes；留空=清除该卷。
+  const handleRenameVolume = async (from: string) => {
+    const source = from.trim();
+    if (source === '' || batchBusy || orderBusy) return;
+    const input = window.prompt(`把卷「${source}」重命名为：（留空=清除卷）`, source);
+    if (input === null) return;
+    const next = input.trim();
+    if (next === '' && !window.confirm(`确定清除卷「${source}」吗？该卷下的章节会变为未分卷。`)) {
+      return;
+    }
+    setBatchBusy(true);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/books/${bookId}/volumes`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ from: source, to: next === '' ? null : next }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const payload = (await res.json().catch(() => ({}))) as { updated?: number };
+      const updated = typeof payload.updated === 'number' ? payload.updated : 0;
+      const list = await refreshChapters();
+      const currentId = selectedIdRef.current ?? selectedId;
+      if (currentId !== null) {
+        const current = list.find((item) => item.id === currentId);
+        if (current !== undefined) {
+          const nextVolume = current.volume ?? '';
+          setEditVolume(nextVolume);
+          savedChapterRef.current = { ...savedChapterRef.current, volume: nextVolume };
+        }
+      }
+      showNotice(next === '' ? `已清除卷「${source}」（${updated} 章）` : `卷已重命名（${updated} 章）`);
+    } catch (err) {
+      setActionError(toMessage(err));
+    } finally {
+      setBatchBusy(false);
+    }
+  };
+
   // 批量建章：POST /api/books/[id]/chapters/batch（action='create-from-outline'）。
   // 成功后刷新章节列表与大纲列表（大纲的「已建章」状态依赖章节数据）。
   const handleBatchCreateFromOutline = async () => {
@@ -3018,6 +3105,16 @@ export default function BookDetailPage() {
             </button>
             <button
               type="button"
+              className="btn"
+              onClick={() => {
+                void handleBatchSetVolume();
+              }}
+              disabled={selectedChapterIds.size === 0 || batchBusy || batchRunning}
+            >
+              {batchBusy ? '处理中…' : `批量设卷（已选 ${selectedChapterIds.size}）`}
+            </button>
+            <button
+              type="button"
               className={onlyUnfinished ? 'btn' : 'btn btn-ghost'}
               aria-pressed={onlyUnfinished}
               onClick={() => setOnlyUnfinished((prev) => !prev)}
@@ -3035,7 +3132,22 @@ export default function BookDetailPage() {
                   {((item.volume ?? '').trim() !== '' &&
                     (item.volume ?? '').trim() !==
                       (index > 0 ? (visibleChapters[index - 1].volume ?? '').trim() : '')) ? (
-                    <li className="volume-heading">{(item.volume ?? '').trim()}</li>
+                    <li className="volume-heading">
+                      <span>{(item.volume ?? '').trim()}</span>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-icon"
+                        aria-label={`重命名卷 ${(item.volume ?? '').trim()}`}
+                        title="重命名本卷"
+                        disabled={batchBusy}
+                        onClick={(event) => {
+                          event.stopPropagation();
+                          void handleRenameVolume((item.volume ?? '').trim());
+                        }}
+                      >
+                        改名
+                      </button>
+                    </li>
                   ) : null}
                 <li key={item.id}>
                   <div
