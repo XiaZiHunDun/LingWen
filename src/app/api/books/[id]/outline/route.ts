@@ -3,8 +3,10 @@ import { initDb } from '@/lib/db.js';
 import { getBook, listBible, listOutlines, replaceOutlines, logLlm } from '@/lib/repo.js';
 import { chat, isLlmConfigured, LlmError } from '@/lib/llm.js';
 
-/** 大纲条目（写入 outlines 表时只用到 seq / title / summary）。 */
+/** 大纲条目（写入 outlines 表时用到 seq / title / summary，可选 id 指向已有行）。 */
 interface OutlineItem {
+  /** 已有大纲行的 id（仅保留合法的正整数）；缺省即按新增处理。 */
+  id?: number;
   seq: number;
   title: string;
   summary: string;
@@ -12,6 +14,7 @@ interface OutlineItem {
 
 /** replaceOutlines 接受的入参形状（与 repo.js 的 JSDoc 保持一致）。 */
 type OutlineInput = Array<{
+  id?: number | null;
   seq?: number | null;
   title?: string | null;
   summary?: string | null;
@@ -51,7 +54,13 @@ function normalizeItems(list: unknown[]): OutlineItem[] {
     const title = typeof record.title === 'string' ? record.title.trim() : '';
     const summary = typeof record.summary === 'string' ? record.summary.trim() : '';
     if (title === '' && summary === '') continue;
-    out.push({ seq: out.length + 1, title, summary });
+    const item: OutlineItem = { seq: out.length + 1, title, summary };
+    // 只保留合法的正整数 id；非数字 / 非正整数一律忽略（按新增处理，不带 id）。
+    const rawId = record.id;
+    if (typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0) {
+      item.id = rawId;
+    }
+    out.push(item);
   }
   return out;
 }

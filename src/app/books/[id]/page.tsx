@@ -1004,6 +1004,9 @@ export default function BookDetailPage() {
     const merged = outlineRows.map((row) => {
       const isEditing = key !== null && row.key === key;
       return {
+        // 已有大纲行带上真实 id，让后端原地 UPDATE，保住 chapters.outline_id 关联；
+        // 本地新增行 id 为 null，后端按新增处理。
+        id: row.id,
         title: normalizeTitle(isEditing ? draftOutlineTitle : row.title),
         summary: (isEditing ? draftOutlineSummary : row.summary).trim(),
       };
@@ -1021,6 +1024,7 @@ export default function BookDetailPage() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           outlines: merged.map((row, index) => ({
+            id: row.id ?? null,
             seq: index + 1,
             title: row.title,
             summary: row.summary,

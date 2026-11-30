@@ -295,29 +295,82 @@ export function deleteBible(id) {
 }
 
 /**
- * 整体替换某本书的大纲：在同一事务中先 DELETE 该书全部 outlines，再批量插入。
+ * 整体替换某本书的大纲（覆盖语义 + 保留已有行 id，避免 chapters.outline_id 悬空）。
+ *
+ * 逐条处理入参，命中已有行则 UPDATE、否则 INSERT：
+ *   - 入参 item.id 是正整数、且该 id 确实属于当前 bookId（存在于 outlines 表）→
+ *     UPDATE 该行的 seq / title / summary；status 仅在入参**显式提供**
+ *     （item.status !== undefined）时才更新，未提供则保留数据库里的旧值。
+ *   - 其余情况（无 id、id 非正整数、id 不存在、id 属于别的书）一律 INSERT 新行，
+ *     **绝不会**改到其它书的行；新增行 status 缺省为 null。
+ *   - 覆盖语义保持：本次入参未出现的本书 outlines 记录会被 DELETE。
+ * 全部操作在同一个 db.transaction 内完成，任何异常整体回滚。
+ * SQL 中出现的值一律用 ? 绑定（含 DELETE ... IN (...) 的占位符）。
+ *
  * @param {number} bookId
- * @param {Array<{ seq?: number|null, title?: string|null, summary?: string|null, status?: string|null }>} outlines
- * @returns {Array<Record<string, unknown>>} 插入后该书的大纲（按 seq 升序）
+ * @param {Array<{ id?: number|null, seq?: number|null, title?: string|null,
+ *   summary?: string|null, status?: string|null }>} outlines
+ * @returns {Array<Record<string, unknown>>} 落库后的该书大纲（seq ASC, id ASC，id 为真实 id）
+ * @throws {Error} 事务体内部异常时抛出，且不会留下部分写入
  */
 export function replaceOutlines(bookId, outlines = []) {
   const db = getDb();
+  const list = Array.isArray(outlines) ? outlines : [];
+
   const insert = db.prepare(
     'INSERT INTO outlines (book_id, seq, title, summary, status) VALUES (?, ?, ?, ?, ?)',
   );
-  const replace = db.transaction((list) => {
-    db.prepare('DELETE FROM outlines WHERE book_id = ?').run(bookId);
-    for (const item of list) {
-      insert.run(
+  const updateKeepStatus = db.prepare(
+    'UPDATE outlines SET seq = ?, title = ?, summary = ? WHERE id = ? AND book_id = ?',
+  );
+  const updateWithStatus = db.prepare(
+    'UPDATE outlines SET seq = ?, title = ?, summary = ?, status = ? WHERE id = ? AND book_id = ?',
+  );
+
+  const replace = db.transaction((items) => {
+    // 先取本书现有的 outline id，用于校验归属 + 计算覆盖删除集合。
+    const owned = new Set(
+      db
+        .prepare('SELECT id FROM outlines WHERE book_id = ?')
+        .all(bookId)
+        .map((row) => Number(/** @type {{ id: unknown }} */ (row).id)),
+    );
+    /** 本次被复用（UPDATE）的本书 id，剩下的 owned 即需要删除的。 */
+    const reused = new Set();
+
+    for (const item of items) {
+      const record = item !== null && typeof item === 'object' ? item : {};
+      const rawId = /** @type {Record<string, unknown>} */ (record).id;
+      const candidate =
+        typeof rawId === 'number' && Number.isInteger(rawId) && rawId > 0 ? rawId : null;
+      const targetId = candidate !== null && owned.has(candidate) ? candidate : null;
+      const seq = record.seq ?? null;
+      const title = record.title ?? null;
+      const summary = record.summary ?? null;
+
+      if (targetId !== null) {
+        if (record.status !== undefined) {
+          updateWithStatus.run(seq, title, summary, record.status ?? null, targetId, bookId);
+        } else {
+          updateKeepStatus.run(seq, title, summary, targetId, bookId);
+        }
+        reused.add(targetId);
+      } else {
+        insert.run(bookId, seq, title, summary, record.status ?? null);
+      }
+    }
+
+    const doomed = [...owned].filter((id) => !reused.has(id));
+    if (doomed.length > 0) {
+      const placeholders = doomed.map(() => '?').join(', ');
+      db.prepare(`DELETE FROM outlines WHERE book_id = ? AND id IN (${placeholders})`).run(
         bookId,
-        item?.seq ?? null,
-        item?.title ?? null,
-        item?.summary ?? null,
-        item?.status ?? null,
+        ...doomed,
       );
     }
   });
-  replace(Array.isArray(outlines) ? outlines : []);
+
+  replace(list);
   return listOutlines(bookId);
 }
 
