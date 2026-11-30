@@ -142,13 +142,19 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     // 模式 a：手工提交大纲，直接整体覆盖。
     if (Array.isArray(body.outlines)) {
       // 只认 JSON 布尔 true；字符串 'true'、1、null、缺失一律按 false 处理（向后兼容）。
-      const replaceOptions: { syncChapterTitles?: boolean; syncedChapters?: number } = {
+      const replaceOptions: {
+        syncChapterTitles?: boolean;
+        syncedChapters?: number;
+        detachedChapters?: number;
+      } = {
         syncChapterTitles: body.syncChapterTitles === true,
       };
       const outlines = replaceOutlines(bookId, body.outlines as OutlineInput, replaceOptions);
       const syncedChapters =
         typeof replaceOptions.syncedChapters === 'number' ? replaceOptions.syncedChapters : 0;
-      return NextResponse.json({ outlines, mode: 'manual', syncedChapters });
+      const detachedChapters =
+        typeof replaceOptions.detachedChapters === 'number' ? replaceOptions.detachedChapters : 0;
+      return NextResponse.json({ outlines, mode: 'manual', syncedChapters, detachedChapters });
     }
 
     // 模式 b：由 LLM 生成大纲。
@@ -200,7 +206,15 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           );
         }
 
-        const outlines = replaceOutlines(bookId, normalized);
+        // 形状需与 repo.replaceOutlines 的 options JSDoc 有交集，否则 TS2559（无共同属性）。
+        const generateOptions: {
+          syncChapterTitles?: boolean;
+          syncedChapters?: number;
+          detachedChapters?: number;
+        } = {};
+        const outlines = replaceOutlines(bookId, normalized, generateOptions);
+        const detachedChapters =
+          typeof generateOptions.detachedChapters === 'number' ? generateOptions.detachedChapters : 0;
         logLlm({
           bookId,
           kind: 'outline',
@@ -208,7 +222,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
           response: raw,
           elapsedMs,
         });
-        return NextResponse.json({ outlines, mode: 'llm' });
+        return NextResponse.json({ outlines, mode: 'llm', detachedChapters });
       } catch (err) {
         if (err instanceof LlmError) {
           return NextResponse.json({ error: err.message }, { status: 502 });

@@ -357,6 +357,14 @@ export function replaceOutlines(bookId, outlines = [], options = {}) {
   const syncChapterTitle = db.prepare(
     'UPDATE chapters SET title = ? WHERE book_id = ? AND outline_id = ?',
   );
+  // 删除大纲前先解除章关联：book_id + outline_id IN (...) 双条件，绝不跨书；
+  // 只把 outline_id 置 NULL，不动 title / content / word_count / updated_at。
+  const detachChapters = (doomed) => {
+    const placeholders = doomed.map(() => '?').join(', ');
+    return db
+      .prepare(`UPDATE chapters SET outline_id = NULL WHERE book_id = ? AND outline_id IN (${placeholders})`)
+      .run(bookId, ...doomed).changes;
+  };
 
   const replace = db.transaction((items) => {
     // 先取本书现有的 outline id → 旧 title，用于校验归属、计算覆盖删除集合、
@@ -399,20 +407,25 @@ export function replaceOutlines(bookId, outlines = [], options = {}) {
     }
 
     const doomed = [...owned.keys()].filter((id) => !reused.has(id));
+    /** 本事务内因大纲被删除而解除关联的 chapters 行数。 */
+    let detachedChapters = 0;
     if (doomed.length > 0) {
       const placeholders = doomed.map(() => '?').join(', ');
       db.prepare(`DELETE FROM outlines WHERE book_id = ? AND id IN (${placeholders})`).run(
         bookId,
         ...doomed,
       );
+      // 大纲行已删除，避免 chapters.outline_id 悬空：同事务内解除本书内的关联。
+      detachedChapters = detachChapters(doomed);
     }
-    return syncedChapters;
+    return { syncedChapters, detachedChapters };
   });
 
-  const syncedChapters = replace(list);
+  const stats = replace(list);
   const rows = listOutlines(bookId);
-  // 同步章节数回传：不改变原有数组返回值，只把统计写进调用方传入的 options 对象。
-  opts.syncedChapters = syncedChapters;
+  // 统计回传：不改变原有数组返回值，只把计数写进调用方传入的 options 对象。
+  opts.syncedChapters = stats.syncedChapters;
+  opts.detachedChapters = stats.detachedChapters;
   return rows;
 }
 

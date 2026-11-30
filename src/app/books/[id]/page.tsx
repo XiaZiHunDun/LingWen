@@ -966,7 +966,15 @@ export default function BookDetailPage() {
         body: JSON.stringify({ generate: true, chapters: 8 }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json().catch(() => ({}))) as { detachedChapters?: number };
       await refreshOutlines();
+      const detachedChapters =
+        typeof data.detachedChapters === 'number' ? data.detachedChapters : 0;
+      // 生成大纲会整体覆盖旧大纲，可能解除了旧条目的章节关联，需要回读章节列表。
+      if (detachedChapters > 0) {
+        await refreshChapters();
+        showNotice(`大纲已生成，已解除 ${detachedChapters} 章的大纲关联`);
+      }
     } catch (err) {
       setActionError(toMessage(err));
     } finally {
@@ -1047,19 +1055,26 @@ export default function BookDetailPage() {
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
-      const data = (await res.json().catch(() => ({}))) as { syncedChapters?: number };
+      const data = (await res.json().catch(() => ({}))) as {
+        syncedChapters?: number;
+        detachedChapters?: number;
+      };
       await refreshOutlines();
       setEditingOutlineKey(null);
       setDraftOutlineTitle('');
       setDraftOutlineSummary('');
       setSyncChapterTitles(false);
-      if (data.syncedChapters !== undefined) {
+      const syncedChapters = typeof data.syncedChapters === 'number' ? data.syncedChapters : 0;
+      const detachedChapters =
+        typeof data.detachedChapters === 'number' ? data.detachedChapters : 0;
+      // 标题联动或大纲关联解除都会改动章节行，命中任一项就回读章节列表。
+      if (syncedChapters > 0 || detachedChapters > 0) {
         await refreshChapters();
       }
-      const syncedChapters = typeof data.syncedChapters === 'number' ? data.syncedChapters : 0;
-      showNotice(
-        syncedChapters > 0 ? `大纲已保存，已更新 ${syncedChapters} 章标题` : '大纲已保存',
-      );
+      const parts: string[] = [];
+      if (syncedChapters > 0) parts.push(`已更新 ${syncedChapters} 章标题`);
+      if (detachedChapters > 0) parts.push(`已解除 ${detachedChapters} 章的大纲关联`);
+      showNotice(parts.length > 0 ? `大纲已保存，${parts.join('，')}` : '大纲已保存');
     } catch (err) {
       setActionError(toMessage(err));
     } finally {
@@ -2725,6 +2740,36 @@ export default function BookDetailPage() {
                         disabled={savingOutlines || outlineBusyKey !== null}
                       >
                         编辑
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost"
+                        onClick={() => {
+                          // 已落库行：确认后仅从本地列表移除，点「保存大纲」时才真正落库；
+                          // 后端会解除已建章节的大纲关联，正文保留。
+                          if (row.id !== null) {
+                            const label = row.title === '' ? UNTITLED : row.title;
+                            const ok = window.confirm(
+                              `确定删除大纲「${label}」吗？点击「保存大纲」后生效；已建章节会解除大纲关联，正文保留。`,
+                            );
+                            if (!ok) return;
+                          }
+                          // 草稿行直接移除，不弹确认；剩余行 seq 重排为 1..N。
+                          setOutlineRows((prev) =>
+                            prev
+                              .filter((item) => item.key !== row.key)
+                              .map((item, index) => ({ ...item, seq: index + 1 })),
+                          );
+                          // 正在编辑该行则退出编辑态并清空草稿。
+                          if (editingOutlineKey === row.key) {
+                            setEditingOutlineKey(null);
+                            setDraftOutlineTitle('');
+                            setDraftOutlineSummary('');
+                          }
+                        }}
+                        disabled={savingOutlines || outlineBusyKey !== null}
+                      >
+                        删除
                       </button>
                       <button
                         type="button"
