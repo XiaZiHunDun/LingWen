@@ -17,6 +17,8 @@
  * 卷文档 id 依次 volume-1、volume-2…（内容为 `<h1>卷名</h1>`）；
  * 章节 id 始终是 chapter-N（N = 章节下标 + 1，与有无卷无关）。
  * 全书无卷时输出与旧版完全一致。
+ * nav（nav.xhtml）有卷时为两级嵌套目录（卷父项 + 该卷章节子项），
+ * 未分卷章节平铺在所有卷分组之后；无卷时仍是一维平铺、与旧版逐字节一致。
  */
 
 import { randomUUID } from 'node:crypto';
@@ -259,12 +261,57 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
   });
 
   // 4. nav.xhtml（epub:type="toc"），nav 不进 spine。
+  // 目录结构：有卷时两级（卷父项 + 该卷章节子项），未分卷章节平铺在所有卷分组之后；
+  // 无卷时与旧版完全一致（spine 镜像的一维平铺）。
+  /** 卷名 → 分组，Map 保证顺序 = 章节中首次出现顺序。 */
+  const volumeGroups = new Map();
+  for (const item of items) {
+    if (item.volume === '') continue;
+    let group = volumeGroups.get(item.volume);
+    if (group === undefined) {
+      group = { label: item.volume, href: '', children: [] };
+      volumeGroups.set(item.volume, group);
+    }
+    group.children.push({ href: `${item.id}.xhtml`, label: item.heading });
+  }
+  // 卷父项 href 指向该卷的第一个卷文档（docs 里已按首现插入）。
+  for (const doc of docs) {
+    if (doc.kind !== 'volume') continue;
+    const group = volumeGroups.get(doc.label);
+    if (group !== undefined && group.href === '') group.href = doc.href;
+  }
+  const volumeList = [...volumeGroups.values()];
+  for (const group of volumeList) {
+    if (group.href === '' && group.children.length > 0) group.href = group.children[0].href;
+  }
+  const looseNav = items
+    .filter((item) => item.volume === '')
+    .map((item) => ({ href: `${item.id}.xhtml`, label: item.heading, children: [] }));
+  const appendixNav = spineItems
+    .filter((item) => item.id.startsWith('appendix-'))
+    .map((item) => ({ href: item.href, label: item.label, children: [] }));
+  const navItems =
+    volumeList.length === 0
+      ? spineItems.map((item) => ({ href: item.href, label: item.label, children: [] }))
+      : [
+          ...volumeList.map((group) => ({
+            href: group.href,
+            label: group.label,
+            children: group.children,
+          })),
+          ...looseNav,
+          ...appendixNav,
+        ];
+  const renderNavItem = (entry) => {
+    const link = `<a href="${entry.href}">${escapeXmlText(entry.label)}</a>`;
+    if (entry.children.length === 0) return `<li>${link}</li>`;
+    const children = entry.children
+      .map((child) => `<li><a href="${child.href}">${escapeXmlText(child.label)}</a></li>`)
+      .join('\n');
+    return `<li>${link}\n<ol>\n${children}\n</ol>\n</li>`;
+  };
   const navListXml =
-    spineItems.length === 0
-      ? ''
-      : `<ol>\n${spineItems
-          .map((item) => `<li><a href="${item.href}">${escapeXmlText(item.label)}</a></li>`)
-          .join('\n')}\n</ol>\n`;
+    navItems.length === 0 ? '' : `<ol>\n${navItems.map(renderNavItem).join('\n')}\n</ol>\n`;
   entries.push({
     name: `${OEBPS}/nav.xhtml`,
     data: xhtmlDocument(

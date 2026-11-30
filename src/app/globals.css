@@ -671,6 +671,15 @@ code {
   list-style: none;
 }
 
+/* 卷标题旁的卷级统计小字（N 章 · M 字）：只新增，不改上面既有规则。 */
+.volume-heading .volume-stat {
+  margin-left: 6px;
+  font-size: 11px;
+  font-weight: 400;
+  color: #9ca3af;
+  letter-spacing: 0;
+}
+
 .chapter-item {
   display: block;
   width: 100%;

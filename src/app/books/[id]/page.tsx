@@ -4,6 +4,7 @@ import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'rea
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
+import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
 
 interface Book {
   id: number;
@@ -661,6 +662,18 @@ export default function BookDetailPage() {
   const visibleChapters = onlyUnfinished
     ? chapters.filter((item) => item.status !== 'final')
     : chapters;
+  // 章节目录的卷分组：有卷按「卷名首次出现」顺序，未分卷（空串 / 纯空白 / null）恒排最后。
+  // 纯展示层排序，不写库、不改 chapters 本身顺序（上移/下移仍按 visibleChapters 的全局下标）。
+  const visibleVolumeGroups = useMemo(
+    () => groupChaptersByVolume(visibleChapters),
+    [visibleChapters],
+  );
+  // 章节 id → 在 visibleChapters 里的下标：分组渲染后仍用它判断上移/下移是否可点。
+  const visibleChapterIndex = useMemo(() => {
+    const map = new Map<number, number>();
+    visibleChapters.forEach((item, index) => map.set(item.id, index));
+    return map;
+  }, [visibleChapters]);
 
   // 当前章节始终从完整 chapters 里取：被筛掉时也保留选中态与编辑器内容。
   const selectedChapter = chapters.find((item) => item.id === selectedId) ?? null;
@@ -3127,28 +3140,33 @@ export default function BookDetailPage() {
             <p className="empty">还没有章节</p>
           ) : (
             <ul className="list-clean stack">
-              {visibleChapters.map((item, index) => (
-                <Fragment key={item.id}>
-                  {((item.volume ?? '').trim() !== '' &&
-                    (item.volume ?? '').trim() !==
-                      (index > 0 ? (visibleChapters[index - 1].volume ?? '').trim() : '')) ? (
-                    <li className="volume-heading">
-                      <span>{(item.volume ?? '').trim()}</span>
+              {visibleVolumeGroups.map((group) => (
+                <Fragment key={group.volume === '' ? '__ungrouped__' : `volume-${group.volume}`}>
+                  <li className="volume-heading">
+                    <span>
+                      {group.label}
+                      {/* 卷级统计：该卷章节数 + 字数之和（null 按 0）。 */}
+                      <span className="volume-stat">{formatVolumeStat(group)}</span>
+                    </span>
+                    {group.volume === '' ? null : (
                       <button
                         type="button"
                         className="btn btn-ghost btn-icon"
-                        aria-label={`重命名卷 ${(item.volume ?? '').trim()}`}
+                        aria-label={`重命名卷 ${group.volume}`}
                         title="重命名本卷"
                         disabled={batchBusy}
                         onClick={(event) => {
                           event.stopPropagation();
-                          void handleRenameVolume((item.volume ?? '').trim());
+                          void handleRenameVolume(group.volume);
                         }}
                       >
                         改名
                       </button>
-                    </li>
-                  ) : null}
+                    )}
+                  </li>
+                  {group.chapters.map((item) => {
+                    const index = visibleChapterIndex.get(item.id) ?? 0;
+                    return (
                 <li key={item.id}>
                   <div
                     className={
@@ -3259,6 +3277,8 @@ export default function BookDetailPage() {
                     </div>
                   </div>
                 </li>
+                    );
+                  })}
                 </Fragment>
               ))}
             </ul>

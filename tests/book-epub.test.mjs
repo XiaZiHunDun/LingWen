@@ -248,3 +248,110 @@ test('勾选 includeOutline/includeBible：manifest/spine/nav 都含两个附录
   assert.ok(entryText(empty.buffer, 'OEBPS/appendix-bible.xhtml').includes('（暂无设定）'));
   assert.equal(countOf(spineOf(empty.buffer), '<itemref'), 2, '空书勾选附录：spine 仅两个附录');
 });
+
+/** nav 里某个卷父项之后、下一个卷父项之前的片段（用于断言子项归属）。 */
+function volumeGroup(nav, href) {
+  const start = nav.indexOf(`<li><a href="${href}">`);
+  assert.ok(start >= 0, `nav 应含卷父项 ${href}`);
+  const rest = nav.slice(start);
+  const next = rest.slice(1).search(/<li><a href="volume-\d+\.xhtml">/u);
+  return next === -1 ? rest : rest.slice(0, next + 1);
+}
+
+test('有卷时 nav 为两级目录：卷父项 + 该卷章节子项，且卷顺序按首现', () => {
+  const { buffer } = buildBookEpub({
+    book: sampleBook,
+    chapters: [
+      { seq: 1, title: '甲', content: '一', volume: '卷一' },
+      { seq: 2, title: '乙', content: '二', volume: '卷一' },
+      { seq: 3, title: '丙', content: '三', volume: '卷二' },
+    ],
+  });
+  const nav = entryText(buffer, 'OEBPS/nav.xhtml');
+
+  // 卷父项后紧跟 <ol>（即两级结构）
+  assert.ok(nav.includes('<li><a href="volume-1.xhtml">卷一</a>'), 'nav 应含卷一父项');
+  assert.ok(nav.includes('<li><a href="volume-1.xhtml">卷一</a>\n<ol>\n'), '卷一父项后应紧跟 <ol>');
+  assert.ok(nav.includes('<li><a href="volume-2.xhtml">卷二</a>\n<ol>\n'), '卷二父项后应紧跟 <ol>');
+
+  // 子项归属
+  const group1 = volumeGroup(nav, 'volume-1.xhtml');
+  assert.ok(group1.includes('<a href="chapter-1.xhtml">'), '卷一应包含 chapter-1');
+  assert.ok(group1.includes('<a href="chapter-2.xhtml">'), '卷一应包含 chapter-2');
+  assert.ok(!group1.includes('chapter-3.xhtml'), '卷一不应包含 chapter-3');
+  const group2 = volumeGroup(nav, 'volume-2.xhtml');
+  assert.ok(group2.includes('<a href="chapter-3.xhtml">'), '卷二应包含 chapter-3');
+  assert.ok(!group2.includes('chapter-1.xhtml'), '卷二不应包含 chapter-1');
+
+  // 顶层 <ol> + 每个卷一个 <ol>
+  assert.equal(countOf(nav, '<ol>'), 1 + 2, '<ol> 计数应为 1 + 卷数');
+  assert.equal(countOf(nav, '</ol>'), 1 + 2);
+
+  // 文档顺序：卷顺序按首现
+  assert.deepEqual(
+    navLinks(buffer).map((link) => link.href),
+    ['volume-1.xhtml', 'chapter-1.xhtml', 'chapter-2.xhtml', 'volume-2.xhtml', 'chapter-3.xhtml'],
+  );
+
+  // spine 完全不变：卷文档按首现插入，章节顺序不变
+  assert.deepEqual(
+    [...spineOf(buffer).matchAll(/<itemref idref="([^"]+)"\/>/gu)].map((m) => m[1]),
+    ['volume-1', 'chapter-1', 'chapter-2', 'volume-2', 'chapter-3'],
+  );
+});
+
+test('无卷时 nav 保持一维平铺（无嵌套 ol）', () => {
+  const { buffer } = buildBookEpub({ book: sampleBook, chapters: sampleChapters });
+  const nav = entryText(buffer, 'OEBPS/nav.xhtml');
+
+  assert.equal(countOf(nav, '<ol>'), 1, '无卷时只应有一个 <ol>');
+  assert.equal(countOf(nav, '</ol>'), 1);
+  assert.deepEqual(navLinks(buffer), [
+    { href: 'chapter-1.xhtml', label: '第 1 章 出山' },
+    { href: 'chapter-2.xhtml', label: '第 2 章 入海' },
+  ]);
+  assert.ok(!/<li><a [^>]*>[^<]*<\/a>\n<ol>/u.test(nav), '无卷时不应有 <li>...<ol> 嵌套');
+  // 与旧版逐字节一致的平铺形态
+  assert.ok(
+    nav.includes(
+      '<ol>\n<li><a href="chapter-1.xhtml">第 1 章 出山</a></li>\n' +
+        '<li><a href="chapter-2.xhtml">第 2 章 入海</a></li>\n</ol>\n',
+    ),
+  );
+});
+
+test('未分卷章节平铺在所有卷分组之后，且不造「未分卷」父项', () => {
+  const { buffer } = buildBookEpub({
+    book: sampleBook,
+    chapters: [
+      { seq: 1, title: '甲', content: '一' },
+      { seq: 2, title: '乙', content: '二', volume: '卷一' },
+      { seq: 3, title: '丙', content: '三' },
+    ],
+  });
+  const nav = entryText(buffer, 'OEBPS/nav.xhtml');
+
+  assert.deepEqual(
+    navLinks(buffer).map((link) => link.href),
+    ['volume-1.xhtml', 'chapter-2.xhtml', 'chapter-1.xhtml', 'chapter-3.xhtml'],
+  );
+  assert.ok(!nav.includes('未分卷'), '不应造「未分卷」父项');
+  // 未分卷章节是顶层平铺的 <li>，不带子 <ol>
+  assert.ok(nav.includes('<li><a href="chapter-1.xhtml">第 1 章 甲</a></li>'));
+  assert.ok(nav.includes('<li><a href="chapter-3.xhtml">第 3 章 丙</a></li>'));
+  assert.equal(countOf(nav, '<ol>'), 1 + 1, '顶层 + 仅卷一一个分组');
+  assert.ok(nav.indexOf('chapter-1.xhtml') > nav.indexOf('volume-1.xhtml'), '未分卷章节排在卷分组之后');
+});
+
+test('卷名与章节标题在 nav 中做 XML 转义', () => {
+  const { buffer } = buildBookEpub({
+    book: sampleBook,
+    chapters: [{ seq: 1, title: '出<山>&"', content: '正文', volume: '卷一 & <山海>' }],
+  });
+  const nav = entryText(buffer, 'OEBPS/nav.xhtml');
+
+  assert.ok(nav.includes('>卷一 &amp; &lt;山海&gt;</a>'), '卷名应被 XML 转义');
+  assert.ok(nav.includes('第 1 章 出&lt;山&gt;&amp;&quot;'), '章节标题应被 XML 转义');
+  assert.ok(!nav.includes('<山海>'), '不应出现未转义的裸 <山海>');
+  assert.ok(!nav.includes('卷一 & <山海>'), '不应出现未转义的裸卷名');
+});
