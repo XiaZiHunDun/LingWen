@@ -1260,10 +1260,37 @@ export default function BookDetailPage() {
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
       const data = (await res.json().catch(() => ({}))) as {
-        replaced?: { occurrences?: number };
+        replaced?: { occurrences?: number; chapterIds?: number[] };
       };
       const occurrences = Number(data.replaced?.occurrences ?? 0);
+      // 服务端报告「哪些章节被改动」，用于显式回写编辑器。
+      const chapterIds = Array.isArray(data.replaced?.chapterIds)
+        ? data.replaced.chapterIds.filter((id): id is number => typeof id === 'number')
+        : [];
       await refreshBible();
+      if (occurrences > 0) {
+        // 章节列表与大纲行都有内容被替换，两者都要刷新（大纲由既有 effect 重建 outlineRows）。
+        const list = await refreshChapters();
+        await refreshOutlines();
+        // 章节 id 没变，「切换章节 effect」不会触发，必须显式回写服务端最新值，
+        // 让 isDirty 归 false，避免旧正文被自动保存写回覆盖改名结果。
+        if (selectedId !== null && chapterIds.includes(selectedId)) {
+          if (autoSaveTimer.current !== null) {
+            window.clearTimeout(autoSaveTimer.current);
+            autoSaveTimer.current = null;
+          }
+          const target = list.find((item) => item.id === selectedId);
+          if (target !== undefined) {
+            const title = target.title;
+            const content = target.content ?? '';
+            savedChapterRef.current = { title, content };
+            setEditTitle(title);
+            setEditContent(content);
+            setSaveState('saved');
+            setAutoSave({ status: 'idle' });
+          }
+        }
+      }
       setEditingBibleId(null);
       setBibleOriginalTitle('');
       setBibleReplaceInBook(false);
@@ -3912,7 +3939,7 @@ export default function BookDetailPage() {
                             onChange={(e) => setBibleReplaceInBook(e.target.checked)}
                             style={{ flex: '0 0 auto', marginTop: 3 }}
                           />
-                          <span style={{ minWidth: 0 }}>同时替换全书正文与大纲中的旧名字</span>
+                          <span style={{ minWidth: 0 }}>同时替换全书正文、大纲与设定集中的旧名字（含别名）</span>
                         </label>
                       ) : null}
                       <div

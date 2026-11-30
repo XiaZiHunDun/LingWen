@@ -5,6 +5,8 @@
  * 未知 key 一律忽略；只把 trim 后的合法字段放进 values。
  */
 
+import { parseAliases } from './bible-aliases.js';
+
 export const BIBLE_LIMITS = {
   title: 40,
   category: 20,
@@ -118,13 +120,21 @@ export function replaceAllCount(text, from, to) {
 /**
  * 生成「设定改名 → 全书同步替换」的变更计划（纯读入参，不写库）。
  *
- * 由路由在事务里按计划执行：章节正文/标题、大纲标题/摘要。
- * 只有真正命中的条数才进计划，因此 plan.chapters/plan.outlines 的长度
- * 就是「被改动的条数」，plan.occurrences 是总命中次数（同一字段多次命中都计入）。
+ * 由路由在事务里按计划执行：章节正文/标题、大纲标题/摘要，以及其它设定条目的
+ * 标题/内容/别名。只有真正命中的条数才进计划，因此 plan.chapters / plan.outlines /
+ * plan.bible 的长度就是「被改动的条数」，plan.occurrences 是总命中次数
+ * （chapters + outlines + bible 三部分合计，同一字段多次命中都计入）。
  *
  * 说明：from 按 trim 后的值参与匹配（设定标题入库前已 trim），to 原样使用。
+ * selfId 为「正在被改名的设定 id」：该条标题由路由的 updateBible 负责，这里不再替换，
+ * titleAfter 直接取传入的 to（即使 to 里含旧名也不二次替换），titleOccurrences 记 0。
  *
- * @param {{ chapters?: Array<Record<string, unknown>>, outlines?: Array<Record<string, unknown>> }} input
+ * @param {{
+ *   chapters?: Array<Record<string, unknown>>,
+ *   outlines?: Array<Record<string, unknown>>,
+ *   bible?: Array<Record<string, unknown>>,
+ *   selfId?: number | string | null,
+ * }} input
  * @param {unknown} from 旧标题
  * @param {unknown} to 新标题
  * @returns {{
@@ -144,13 +154,25 @@ export function replaceAllCount(text, from, to) {
  *     titleChanged: boolean, summaryChanged: boolean,
  *     titleOccurrences: number, summaryOccurrences: number, occurrences: number,
  *   }>,
- *   chapterCount: number, outlineCount: number, occurrences: number,
+ *   bible: Array<{
+ *     id: number,
+ *     titleBefore: string, titleAfter: string,
+ *     contentBefore: string, contentAfter: string,
+ *     aliasesBefore: string[], aliasesAfter: string[],
+ *     titleChanged: boolean, contentChanged: boolean, aliasesChanged: boolean,
+ *     titleOccurrences: number, contentOccurrences: number, aliasOccurrences: number,
+ *     occurrences: number,
+ *   }>,
+ *   chapterCount: number, outlineCount: number, bibleCount: number,
+ *   bibleOccurrences: number, occurrences: number,
  * }}
  */
 export function collectRenameChanges(input, from, to) {
   const source = input !== null && typeof input === 'object' ? input : {};
   const chapterList = Array.isArray(source.chapters) ? source.chapters : [];
   const outlineList = Array.isArray(source.outlines) ? source.outlines : [];
+  const bibleList = Array.isArray(source.bible) ? source.bible : [];
+  const selfIdNumber = Number(source.selfId);
   const oldName = typeof from === 'string' ? from.trim() : '';
   const newName = typeof to === 'string' ? to : '';
 
@@ -160,8 +182,11 @@ export function collectRenameChanges(input, from, to) {
     to: newName,
     chapters: [],
     outlines: [],
+    bible: [],
     chapterCount: 0,
     outlineCount: 0,
+    bibleCount: 0,
+    bibleOccurrences: 0,
     occurrences: 0,
   };
 
@@ -218,11 +243,67 @@ export function collectRenameChanges(input, from, to) {
     });
   }
 
+  for (const entry of bibleList) {
+    if (entry === null || typeof entry !== 'object') continue;
+    const id = Number(entry.id);
+    if (!Number.isFinite(id)) continue;
+    const isSelf = id === selfIdNumber;
+
+    const titleBefore = typeof entry.title === 'string' ? entry.title : '';
+    // 被改名条目：标题由路由的 updateBible 负责，这里原样取 to，绝不二次替换。
+    const titleResult = replaceAllCount(titleBefore, oldName, newName);
+    const titleAfter = isSelf ? newName : titleResult.value;
+    const titleOccurrences = isSelf ? 0 : titleResult.count;
+
+    const contentBefore = typeof entry.content === 'string' ? entry.content : '';
+    const contentResult = replaceAllCount(contentBefore, oldName, newName);
+
+    const aliasesBefore = parseAliases(entry.aliases);
+    const replacedAliases = aliasesBefore.map((alias) => {
+      const result = replaceAllCount(alias, oldName, newName);
+      return { alias: result.value.trim(), count: result.count };
+    });
+    const aliasOccurrences = replacedAliases.reduce((sum, item) => sum + item.count, 0);
+    const finalTitle = titleAfter.trim();
+    /** @type {string[]} */
+    const aliasesAfter = [];
+    for (const item of replacedAliases) {
+      // 顺序：去空 → 去重 → 剔除与最终标题相同（保持首次出现的顺序）。
+      if (item.alias === '') continue;
+      if (aliasesAfter.includes(item.alias)) continue;
+      if (finalTitle !== '' && item.alias === finalTitle) continue;
+      aliasesAfter.push(item.alias);
+    }
+
+    const occurrences = titleOccurrences + contentResult.count + aliasOccurrences;
+    if (occurrences === 0) continue;
+
+    plan.bible.push({
+      id,
+      titleBefore,
+      contentBefore,
+      aliasesBefore,
+      titleAfter,
+      contentAfter: contentResult.value,
+      aliasesAfter,
+      titleChanged: titleOccurrences > 0,
+      contentChanged: contentResult.count > 0,
+      aliasesChanged: JSON.stringify(aliasesBefore) !== JSON.stringify(aliasesAfter),
+      titleOccurrences,
+      contentOccurrences: contentResult.count,
+      aliasOccurrences,
+      occurrences,
+    });
+  }
+
   plan.chapterCount = plan.chapters.length;
   plan.outlineCount = plan.outlines.length;
+  plan.bibleCount = plan.bible.length;
+  plan.bibleOccurrences = plan.bible.reduce((sum, item) => sum + item.occurrences, 0);
   plan.occurrences =
     plan.chapters.reduce((sum, item) => sum + item.occurrences, 0) +
-    plan.outlines.reduce((sum, item) => sum + item.occurrences, 0);
+    plan.outlines.reduce((sum, item) => sum + item.occurrences, 0) +
+    plan.bibleOccurrences;
 
   return plan;
 }

@@ -2,7 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { NextResponse } from 'next/server';
 import { getDb, initDb } from '@/lib/db.js';
 import { countWords } from '@/lib/wordcount.js';
-import { deleteBible, getBible, listChapters, listOutlines, updateBible } from '@/lib/repo.js';
+import {
+  deleteBible,
+  getBible,
+  listBible,
+  listChapters,
+  listOutlines,
+  updateBible,
+} from '@/lib/repo.js';
 import { collectRenameChanges, normalizeBiblePatch } from '@/lib/bible.js';
 import { aliasesToColumn, normalizeAliases, withAliases } from '@/lib/bible-aliases.js';
 
@@ -32,7 +39,22 @@ export async function DELETE(_req: Request, { params }: { params: Promise<{ id: 
 const REVISION_SOURCE = 'manual';
 
 /** 未做替换时的稳定返回体。 */
-const NO_REPLACEMENT = { chapters: 0, outlines: 0, occurrences: 0 };
+const NO_REPLACEMENT: {
+  chapters: number;
+  outlines: number;
+  bible: number;
+  bibleOccurrences: number;
+  occurrences: number;
+  /** 被改动（正文/标题发生替换）的章节 id 列表；无改动时为空数组。 */
+  chapterIds: number[];
+} = {
+  chapters: 0,
+  outlines: 0,
+  bible: 0,
+  bibleOccurrences: 0,
+  occurrences: 0,
+  chapterIds: [],
+};
 
 /**
  * PATCH /api/bible/[id] —— 部分更新一条设定集条目
@@ -43,11 +65,11 @@ const NO_REPLACEMENT = { chapters: 0, outlines: 0, occurrences: 0 };
  *
  * 可选字段 replaceInBook（布尔，缺省 false）：只有「本次传了 title」「新 title trim 后
  * 与原 title 不同」「replaceInBook === true」三项同时满足时，才把本书范围内
- * chapters.content / chapters.title / outlines.title / outlines.summary 里的旧名字
- * 字面量替换成新名字；否则只改设定本身。
+ * chapters.content / chapters.title / outlines.title / outlines.summary 以及其它设定条目的
+ * title / content / aliases 里的旧名字字面量替换成新名字；否则只改设定本身。
  *
- * 原子性：设定更新 + 章节正文/标题替换 + 大纲标题/摘要替换 + 章节历史快照
- * 全部包在同一个 better-sqlite3 事务里，任一步失败整体回滚。
+ * 原子性：设定更新 + 章节正文/标题替换 + 大纲标题/摘要替换 + 其它设定条目替换 +
+ * 章节历史快照全部包在同一个 better-sqlite3 事务里，任一步失败整体回滚。
  */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -115,7 +137,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     const shouldReplace = hasTitle && nextTitle !== '' && nextTitle !== oldTitle.trim() && replaceInBook;
 
     let updated: Record<string, unknown> | null = null;
-    let replaced = { ...NO_REPLACEMENT };
+    let replaced: typeof NO_REPLACEMENT = { ...NO_REPLACEMENT };
 
     if (!shouldReplace) {
       updated = updateBible(bibleId, values);
@@ -127,7 +149,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const bookId = Number(existing.bookId);
     const plan = collectRenameChanges(
-      { chapters: listChapters(bookId), outlines: listOutlines(bookId) },
+      {
+        chapters: listChapters(bookId),
+        outlines: listOutlines(bookId),
+        bible: listBible(bookId),
+        selfId: bibleId,
+      },
       oldTitle,
       nextTitle,
     );
@@ -152,8 +179,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           SET title = ?, summary = ?
         WHERE id = ?`,
     );
+    // 其它设定条目的标题/内容/别名同步替换（被改名条目自身也走这条，titleAfter 即新标题）。
+    const updateBibleRow = db.prepare(
+      `UPDATE bible SET title = ?, content = ?, aliases = ? WHERE id = ? AND book_id = ?`,
+    );
 
-    // 单一事务：设定自身 + 正文/标题 + 大纲 + 历史快照同生共死。
+    // 单一事务：设定自身 + 正文/标题 + 大纲 + 其它设定条目 + 历史快照同生共死。
     const run = db.transaction(() => {
       const item = updateBible(bibleId, values);
       if (item === null) throw new Error('设定不存在');
@@ -195,6 +226,20 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
           throw new Error(`大纲 ${outline.id} 替换失败，已回滚本次设定改名`);
         }
       }
+
+      for (const entry of plan.bible) {
+        const aliasesColumn = aliasesToColumn(entry.aliasesAfter) ?? '[]';
+        const info = updateBibleRow.run(
+          entry.titleAfter,
+          entry.contentAfter,
+          aliasesColumn,
+          entry.id,
+          bookId,
+        );
+        if (!info || info.changes !== 1) {
+          throw new Error(`设定 ${entry.id} 替换失败，已回滚本次设定改名`);
+        }
+      }
     });
 
     run();
@@ -202,7 +247,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     replaced = {
       chapters: plan.chapterCount,
       outlines: plan.outlineCount,
+      bible: plan.bibleCount,
+      bibleOccurrences: plan.bibleOccurrences,
       occurrences: plan.occurrences,
+      // 本次真正被改动的章节 id（正文或标题发生替换），供前端显式回写编辑器。
+      chapterIds: plan.chapters.map((c) => c.id),
     };
 
     return NextResponse.json({ item: withAliases(updated), replaced });
