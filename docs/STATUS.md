@@ -49,6 +49,7 @@
 - `src/lib/backup.js`：`backupNow()` 用 `VACUUM INTO` 把当前库备份为一致快照到 `data/backups/lingwen-YYYYMMDD-HHmmss.db`（WAL 下同样一致），保留最近 N 份并清理更旧的备份；N 由 `LINGWEN_BACKUP_KEEP`（默认 7）控制，备份目录由 `LINGWEN_BACKUP_DIR` 覆盖。
 - 接口：`GET /api/backups` 列出备份（名称/大小/时间），`POST /api/backups` 立即备份并返回结果。
 - 启动自动备份：`src/instrumentation.ts` 在服务启动时通过 `scheduleStartupBackup()` 用 `setImmediate` + `unref` 后台补一次当天备份（当天已有则跳过），不阻塞监听。
+- 备份管理页 `/backups`（`src/app/backups/page.tsx`）：展示备份目录、保留份数与备份列表（名称 / 大小 / 时间，最新一份带「最新」标记），提供「立即备份」「刷新」按钮，入口在书架页工具条的「备份管理」。
 
 ## 3. 数据模型
 

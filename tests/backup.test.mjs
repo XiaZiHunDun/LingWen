@@ -7,6 +7,7 @@ import { test } from 'node:test';
 import BetterSqlite3 from 'better-sqlite3';
 
 import {
+  DEFAULT_BACKUP_DIR,
   backupNow,
   ensureDailyBackup,
   hasBackupToday,
@@ -76,6 +77,15 @@ function readBookTitles(file) {
   }
 }
 
+/** 列出目录下的文件名；目录不存在时返回空数组（只读，不创建目录）。 */
+function listDirNames(dir) {
+  try {
+    return readdirSync(dir);
+  } catch {
+    return [];
+  }
+}
+
 test('backupNow 生成命名规范的备份文件，且内容是 WAL 模式下的一致快照', (t) => {
   const { backupDir } = setup(t);
 
@@ -127,15 +137,30 @@ test('listBackups 返回名称、大小、时间，按最新在前排序', (t) =
 });
 
 test('LINGWEN_BACKUP_DIR 覆盖备份目录，默认值不在其中', (t) => {
+  // 默认的 data/backups 里可能已经有用户的历史备份，因此不假设它为空：
+  // 这里只记录测试开始前的文件名集合，测试结束后断言「没有新增文件」。
+  const defaultDir = DEFAULT_BACKUP_DIR;
+  const beforeDefault = new Set(listDirNames(defaultDir));
+
   const { backupDir } = setup(t);
 
   assert.equal(resolveBackupDir(), backupDir);
-  backupNow();
+
+  const result = backupNow();
+  assert.equal(result.dir, backupDir);
+  assert.equal(result.path, join(backupDir, result.name));
+  assert.equal(existsSync(result.path), true, '备份应写入 LINGWEN_BACKUP_DIR 指定的临时目录');
 
   assert.equal(readdirSync(backupDir).length, 1);
-  // 未使用默认的 data/backups 目录。
-  const defaultItems = listBackups('data/backups');
-  assert.equal(defaultItems.length, 0);
+
+  // 未使用默认的 data/backups 目录：测试没有往其中新增任何文件。
+  const afterDefault = listDirNames(defaultDir);
+  const added = afterDefault.filter((name) => !beforeDefault.has(name));
+  assert.deepEqual(
+    added,
+    [],
+    `测试不应往默认目录 ${defaultDir} 新增文件，实际新增：${added.join(', ')}`,
+  );
 });
 
 test('LINGWEN_BACKUP_KEEP 控制保留份数，更旧的备份被清理', (t) => {
