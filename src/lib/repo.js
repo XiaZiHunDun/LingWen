@@ -17,6 +17,7 @@
 
 import { randomUUID } from 'node:crypto';
 import { getDb } from './db.js';
+import { isSameVolumeName, toVolumeValue, volumeMatchKey } from './volume-match.js';
 import { countWords } from './wordcount.js';
 
 /**
@@ -1147,35 +1148,40 @@ export function updateChapter(id, patch) {
 }
 
 /**
- * 卷名归一（与路由层 normalizeVolume 同口径）：字符串去首尾空白；
- * 空串 / 非字符串（含 null/undefined）一律视为「无卷」= null。
- * @param {unknown} value
- * @returns {string | null}
- */
-function toVolumeName(value) {
-  if (typeof value !== 'string') return null;
-  const trimmed = value.trim();
-  return trimmed === '' ? null : trimmed;
-}
-
-/**
- * 整书卷重命名：把某本书里 volume 等于 from 的所有章节改成 to。
+ * 整书卷重命名：把某本书里「规范化后等于 from」的所有章节改成 to（改名 / 合并 / 清除共用）。
+ * 旧卷名比较先走 volume-match 的规范化（剥首尾不可见空白，含全角空格 U+3000、
+ * 不间断空格 U+00A0 等），因此库里带首尾空白的历史卷名也能命中；
+ * 匹配在 JS 侧做（SQL 的 `volume = ?` 是严格等值，会漏掉这些行），不改动任何未命中的行。
  * 卷归属变更算一次编辑，因此同时刷新 updated_at（沿用 datetime('now') 口径）。
  * @param {number} bookId 书籍 id
- * @param {string} from 原卷名（非字符串或 trim 后为空 → 直接返回 0，不改任何行）
- * @param {string|null} to 新卷名（字符串 trim；空串 / 非字符串一律按 null = 清除卷）
+ * @param {string} from 原卷名（非字符串或规范化后为空 → 直接返回 0，不改任何行）
+ * @param {string|null} to 新卷名（规范化后落库；空串 / 非字符串一律按 null = 清除卷）
  * @returns {number} 被更新的行数（changes）
  */
 export function renameVolume(bookId, from, to) {
-  if (typeof from !== 'string') return 0;
-  const source = from.trim();
+  const source = volumeMatchKey(from);
   if (source === '') return 0;
-  const target = toVolumeName(to);
+  const target = toVolumeValue(to);
   const db = getDb();
-  const info = db
-    .prepare("UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE book_id = ? AND volume = ?")
-    .run(target, bookId, source);
-  return info.changes;
+  const rows = db
+    .prepare('SELECT id, volume FROM chapters WHERE book_id = ? AND volume IS NOT NULL')
+    .all(bookId);
+  const ids = [];
+  for (const row of rows) {
+    if (isSameVolumeName(row.volume, source)) ids.push(Number(row.id));
+  }
+  if (ids.length === 0) return 0;
+  const statement = db.prepare(
+    "UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE id = ? AND book_id = ?",
+  );
+  const updateAll = db.transaction((chapterIds) => {
+    let changes = 0;
+    for (const chapterId of chapterIds) {
+      changes += statement.run(target, chapterId, bookId).changes;
+    }
+    return changes;
+  });
+  return updateAll(ids);
 }
 
 /**
@@ -1184,13 +1190,13 @@ export function renameVolume(bookId, from, to) {
  * 卷归属变更算一次编辑，因此同时刷新 updated_at（沿用 datetime('now') 口径）。
  * @param {number} bookId 书籍 id
  * @param {Array<number>} chapterIds 章节 id 列表（非数组或空数组 → 直接返回 0）
- * @param {string|null} volume 目标卷名（字符串 trim；空串 / 非字符串一律按 null = 清除卷）
+ * @param {string|null} volume 目标卷名（走 volume-match 规范化；空串 / 非字符串一律按 null = 清除卷）
  * @returns {number} 实际更新的条数（changes > 0 的条目数）
  */
 export function setChaptersVolume(bookId, chapterIds, volume) {
   if (!Array.isArray(chapterIds)) return 0;
   if (chapterIds.length === 0) return 0;
-  const target = toVolumeName(volume);
+  const target = toVolumeValue(volume);
   const db = getDb();
   const statement = db.prepare(
     "UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE id = ? AND book_id = ?",

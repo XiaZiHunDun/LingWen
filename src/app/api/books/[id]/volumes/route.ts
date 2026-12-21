@@ -1,14 +1,16 @@
 import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
 import { getBook, renameVolume } from '@/lib/repo.js';
+import { volumeMatchKey } from '@/lib/volume-match.js';
 
 /**
  * PATCH /api/books/[id]/volumes —— 整书卷重命名。
  *
  * 用途：把本书里 volume 等于 from 的所有章节一次性改成 to（用于卷改名 / 合并卷 / 清除卷）。
  * 口径：
- *   - from 必须是字符串且 trim 后非空（否则 400「from 不能为空」）；
- *   - to 允许字符串（trim 后空串视为清除卷）或 null，其它类型 → 400；
+ *   - from 必须是字符串且规范化后非空（剥首尾不可见空白，见 volume-match）；否则 400「from 不能为空」；
+ *   - 旧卷名比较统一走 volume-match 规范化，库里带首尾空白的历史卷名也能命中；
+ *   - to 允许字符串（规范化后空串视为清除卷）或 null，其它类型 → 400；
  *   - 只影响本书（WHERE book_id = ?），不涉及其它书；
  *   - 卷归属变更算一次编辑，repo 层会刷新 updated_at。
  * body: { from: string, to: string | null }
@@ -36,7 +38,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const from = body.from;
-    if (typeof from !== 'string' || from.trim() === '') {
+    if (typeof from !== 'string' || volumeMatchKey(from) === '') {
       return NextResponse.json({ error: 'from 不能为空' }, { status: 400 });
     }
     const to = body.to;

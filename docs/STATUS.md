@@ -71,7 +71,7 @@
 ## 5. 当前验证基线
 
 - `pnpm typecheck`：通过（`tsc --noEmit`）。
-- `pnpm test`：**218/218**（`node --test tests/*.test.mjs`，32 个纯函数/数据层测试文件）。
+- `pnpm test`：**273/273**（`node --test tests/*.test.mjs`，39 个纯函数/数据层测试文件）。
 - `pnpm build`：通过（14 个静态页，36 个 API 路由）。
 - 真实 LLM 烟测：建书 → 设定 → 大纲 → 建章 → 流式生成 → 落库 → 检查 → 导出，链路可用。
 - 浏览器验证（人工 Playwright）：书架、三栏工作台、卷分组、批量操作、版本 diff、390px 响应式均通过；最近一次 AW 为 12/12。
