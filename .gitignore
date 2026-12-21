@@ -15,3 +15,4 @@ data/*.db-wal
 .vercel
 next-env.d.ts.bak
 .install-bg.mjs
+data/backups/

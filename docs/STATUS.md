@@ -44,6 +44,12 @@
 - 导入：Markdown（含预览拆分）、JSON 快照。
 - 导出：单章 MD；整书 MD / TXT / DOCX / EPUB / JSON；可选大纲与设定集附录；按卷插入卷标题。
 
+### 2.5 自动备份
+
+- `src/lib/backup.js`：`backupNow()` 用 `VACUUM INTO` 把当前库备份为一致快照到 `data/backups/lingwen-YYYYMMDD-HHmmss.db`（WAL 下同样一致），保留最近 N 份并清理更旧的备份；N 由 `LINGWEN_BACKUP_KEEP`（默认 7）控制，备份目录由 `LINGWEN_BACKUP_DIR` 覆盖。
+- 接口：`GET /api/backups` 列出备份（名称/大小/时间），`POST /api/backups` 立即备份并返回结果。
+- 启动自动备份：`src/instrumentation.ts` 在服务启动时通过 `scheduleStartupBackup()` 用 `setImmediate` + `unref` 后台补一次当天备份（当天已有则跳过），不阻塞监听。
+
 ## 3. 数据模型
 
 | 表 | 用途 |
