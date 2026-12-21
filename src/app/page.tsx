@@ -59,6 +59,8 @@ interface Book {
   genre: string | null;
   summary: string | null;
   style: string | null;
+  /** 作者署名（可空）。 */
+  author: string | null;
   updatedAt: string | null;
   /** 章节总数（/api/books 内置的聚合字段）。 */
   chapterCount: number;
@@ -295,6 +297,7 @@ export default function BookshelfPage() {
   const [genre, setGenre] = useState('');
   const [summary, setSummary] = useState('');
   const [style, setStyle] = useState('');
+  const [author, setAuthor] = useState('');
   const [submitting, setSubmitting] = useState(false);
 
   // 导入 JSON 快照：进行中状态、成功提示、隐藏的文件选择框。
@@ -689,6 +692,7 @@ export default function BookshelfPage() {
           genre,
           summary,
           style,
+          author,
         }),
       });
       const data: unknown = await res.json();
@@ -700,6 +704,7 @@ export default function BookshelfPage() {
       setGenre('');
       setSummary('');
       setStyle('');
+      setAuthor('');
       setError(null);
       await loadBooks();
     } catch {
@@ -1221,6 +1226,16 @@ export default function BookshelfPage() {
             />
           </div>
           <div className="field">
+            <label htmlFor="book-author">作者</label>
+            <input
+              id="book-author"
+              className="input"
+              value={author}
+              onChange={(e) => setAuthor(e.target.value)}
+              placeholder="例如：沈砚"
+            />
+          </div>
+          <div className="field">
             <label htmlFor="book-style">文风</label>
             <input
               id="book-style"
@@ -1290,6 +1305,11 @@ export default function BookshelfPage() {
                   <h3>{book.title}</h3>
                   <span className="badge">{book.genre ?? '未分类'}</span>
                 </div>
+                {book.author !== null && book.author !== '' ? (
+                  <p className="muted book-meta" style={{ margin: 0 }}>
+                    作者 {book.author}
+                  </p>
+                ) : null}
                 <p className="muted">{book.summary ?? '暂无简介'}</p>
                 <p className="muted book-meta" style={{ margin: 0 }}>
                   最近编辑 {formatLastEdited(book.lastEditedAt ?? book.updatedAt)}

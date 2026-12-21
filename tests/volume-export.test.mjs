@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { inflateRawSync } from 'node:zlib';
 
 import { buildBookExport } from '../src/lib/book-export.js';
 import { buildBookDocx } from '../src/lib/book-docx.js';
@@ -21,9 +22,31 @@ const plainChapters = [
   { seq: 3, title: '云涌', content: '第三章正文', volume: '   ' },
 ];
 
-/** 解压后的 zip 是 stored（未压缩），直接按 utf8 读整包即可看到各条目内容。 */
+/** docx 的 zip 是 stored（未压缩），直接按 utf8 读整包即可看到各条目内容。 */
 function asText(buffer) {
   return buffer.toString('utf8');
+}
+
+/**
+ * EPUB 的 zip：mimetype 为 stored，其余条目为 deflate。
+ * 按 local file header 解出各条目内容（method=8 时 raw inflate），拼成「名 + 内容」的文本便于断言。
+ */
+function epubText(buffer) {
+  const parts = [];
+  let offset = 0;
+  while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
+    const method = buffer.readUInt16LE(offset + 8);
+    const compressedSize = buffer.readUInt32LE(offset + 18);
+    const nameLen = buffer.readUInt16LE(offset + 26);
+    const extraLen = buffer.readUInt16LE(offset + 28);
+    const name = buffer.toString('ascii', offset + 30, offset + 30 + nameLen);
+    const start = offset + 30 + nameLen + extraLen;
+    const raw = buffer.subarray(start, start + compressedSize);
+    const data = method === 8 ? inflateRawSync(raw) : raw;
+    parts.push(name, data.toString('utf8'));
+    offset = start + compressedSize;
+  }
+  return parts.join('\n');
 }
 
 test('md：卷标题出现两次，章节标题降为 ###', () => {
@@ -60,7 +83,7 @@ test('docx：document.xml 含卷名文本，且在章标题之前', () => {
 
 test('epub：volume-1.xhtml 存在，nav 有卷条目，spine 顺序为卷 → 章', () => {
   const { buffer } = buildBookEpub({ book, chapters });
-  const text = asText(buffer);
+  const text = epubText(buffer);
   assert.ok(text.includes('OEBPS/volume-1.xhtml'));
   assert.ok(text.includes('OEBPS/volume-2.xhtml'));
   assert.ok(text.includes('<h1>第一卷 风起</h1>'));
@@ -89,7 +112,7 @@ test('回归：无卷时 md 仍是 ## 章节标题、不含卷标题', () => {
 
 test('回归：无卷时 epub 只有 chapter-N，无 volume 条目', () => {
   const { buffer } = buildBookEpub({ book, chapters: plainChapters });
-  const text = asText(buffer);
+  const text = epubText(buffer);
   assert.ok(text.includes('OEBPS/chapter-1.xhtml'));
   assert.ok(text.includes('OEBPS/chapter-3.xhtml'));
   assert.ok(!text.includes('volume-'));

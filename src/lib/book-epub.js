@@ -1,8 +1,8 @@
 /**
  * 整本书导出 EPUB（.epub，EPUB 3）的纯函数实现（无数据库 / 文件系统依赖）。
  *
- * 环境里没有 jszip / epub-gen 等依赖，这里用 lib 内的 stored ZIP 写入能力
- * （src/lib/zip-store.js）手写「最小合法 EPUB」：
+ * 环境里没有 jszip / epub-gen 等依赖，这里用 lib 内的 ZIP 写入能力
+ * （src/lib/zip-store.js）手写「最小合法 EPUB」（mimetype 为 stored，其余条目 deflate）：
  * - `mimetype` 必须是第一个条目，内容严格为 `application/epub+zip`（无换行、无 BOM）；
  * - 容器 `META-INF/container.xml` 指向 `OEBPS/content.opf`；
  * - 正文 / 附录 / 目录全部为 XHTML5 文档，文本一律走 book-docx.js 的
@@ -25,7 +25,7 @@ import { randomUUID } from 'node:crypto';
 
 import { countWords } from './wordcount.js';
 import { escapeXmlText } from './book-docx.js';
-import { buildStoredZip } from './zip-store.js';
+import { buildZip } from './zip-store.js';
 import { outlineEntryLines, bibleEntryLines } from './book-export.js';
 
 /** EPUB 规定的 mimetype 内容与 MIME type。 */
@@ -144,6 +144,10 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
   const includeOutline = settings.includeOutline === true;
   const includeBible = settings.includeBible === true;
   const title = titleOr(source.title, '未命名');
+  // 作者 / 简介：书籍信息里有就用真实值（换行与连续空白压成单空格）；
+  // 缺失 / 空白时作者回落到原有默认文案 LingWen，简介整行省略。
+  const author = text(source.author).replace(/\s+/gu, ' ').trim() || 'LingWen';
+  const description = text(source.summary ?? source.description).replace(/\s+/gu, ' ').trim();
 
   // 章节归一化：seq 非法按下标 + 1，标题空用「未命名」，字数逐章累加。
   let wordCount = 0;
@@ -159,11 +163,11 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
     };
   });
 
-  /** @type {{ name: string, data: string }[]} */
+  /** @type {{ name: string, data: string, stored?: boolean }[]} */
   const entries = [];
 
-  // 1. mimetype 必须第一个，内容严格无换行。
-  entries.push({ name: 'mimetype', data: EPUB_CONTENT_TYPE });
+  // 1. mimetype 必须第一个，内容严格无换行，且必须不压缩（stored / method=0）。
+  entries.push({ name: 'mimetype', data: EPUB_CONTENT_TYPE, stored: true });
 
   // 2. 容器。
   entries.push({
@@ -252,7 +256,8 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
       `<dc:identifier id="book-id">urn:uuid:${randomUUID()}</dc:identifier>\n` +
       `<dc:title>${escapeXmlText(title)}</dc:title>\n` +
       '<dc:language>zh-CN</dc:language>\n' +
-      '<dc:creator>LingWen</dc:creator>\n' +
+      `<dc:creator>${escapeXmlText(author)}</dc:creator>\n` +
+      (description === '' ? '' : `<dc:description>${escapeXmlText(description)}</dc:description>\n`) +
       `<meta property="dcterms:modified">${modifiedTimestamp()}</meta>\n` +
       '</metadata>\n' +
       `<manifest>\n${manifestXml}\n</manifest>\n` +
@@ -360,7 +365,7 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
     });
   }
 
-  const buffer = buildStoredZip(entries);
+  const buffer = buildZip(entries);
 
   return {
     buffer,

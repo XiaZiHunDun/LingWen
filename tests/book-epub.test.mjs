@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
+import { inflateRawSync } from 'node:zlib';
+
 import { buildBookEpub } from '../src/lib/book-epub.js';
+import { crc32 } from '../src/lib/zip-store.js';
 
 const EPUB_CT = 'application/epub+zip';
 const EPUB_CONTENT_TYPE = EPUB_CT;
@@ -10,6 +13,7 @@ const EOCD_SIG = Buffer.from([0x50, 0x4b, 0x05, 0x06]);
 
 /**
  * 顺序解析 local file header，返回条目列表（写法同 book-docx.test.mjs）。
+ * method=8 的条目按 raw deflate 解压，data 为解压后的内容。
  * @param {Buffer} buffer
  */
 function readEntries(buffer) {
@@ -19,13 +23,20 @@ function readEntries(buffer) {
   while (offset + 30 <= buffer.length && buffer.readUInt32LE(offset) === 0x04034b50) {
     const method = buffer.readUInt16LE(offset + 8);
     const crc = buffer.readUInt32LE(offset + 14);
-    const size = buffer.readUInt32LE(offset + 18);
+    const compressedSize = buffer.readUInt32LE(offset + 18);
+    const size = buffer.readUInt32LE(offset + 22);
     const nameLen = buffer.readUInt16LE(offset + 26);
     const extraLen = buffer.readUInt16LE(offset + 28);
     const name = buffer.toString('ascii', offset + 30, offset + 30 + nameLen);
     const dataStart = offset + 30 + nameLen + extraLen;
-    entries.push({ name, method, crc, size, data: buffer.subarray(dataStart, dataStart + size) });
-    offset = dataStart + size;
+    const raw = buffer.subarray(dataStart, dataStart + compressedSize);
+    let data = raw;
+    if (method === 8) data = inflateRawSync(raw);
+    else assert.equal(method, 0, `${name} 的 method 只应是 0 或 8`);
+    assert.equal(data.length, size, `${name} 的 uncompressed size 应自洽`);
+    assert.equal(crc32(data), crc, `${name} 的 CRC32 应与解压内容一致`);
+    entries.push({ name, method, crc, compressedSize, size, data });
+    offset = dataStart + compressedSize;
   }
   return entries;
 }
@@ -85,13 +96,46 @@ test('mimetype 是第一个条目、stored（method=0）、内容精确为 appli
   assert.equal(entries[0].size, 20, 'mimetype 内容长度应为 20 字节（无换行 / BOM）');
 
   for (const entry of entries) {
-    assert.equal(entry.method, 0, `${entry.name} 应为 stored（method=0）`);
     assert.equal(entry.size, entry.data.length);
+    if (entry.name === 'mimetype') continue;
+    assert.equal(entry.method, 8, `${entry.name} 应为 deflate（method=8）`);
+    assert.ok(entry.compressedSize <= entry.size, `${entry.name} 压缩后不应变大`);
   }
 
   const eocdOffset = buffer.indexOf(EOCD_SIG);
   assert.equal(eocdOffset, buffer.length - 22, 'EOCD 应位于文件末尾');
   assert.equal(buffer.readUInt16LE(eocdOffset + 10), entries.length, 'EOCD 条目数应自洽');
+  assert.equal(
+    buffer.readUInt32LE(eocdOffset + 16) + buffer.readUInt32LE(eocdOffset + 12),
+    eocdOffset,
+    'central directory 偏移 + 大小应指向 EOCD',
+  );
+});
+
+test('非 mimetype 条目走 deflate 且确实压缩：长正文书体积小于未压缩体积之和', () => {
+  const chapters = Array.from({ length: 20 }, (_, index) => ({
+    seq: index + 1,
+    title: `第${index + 1}章`,
+    content: '少年握剑，再走出一步。'.repeat(40),
+  }));
+  const { buffer } = buildBookEpub({ book: sampleBook, chapters });
+  const entries = readEntries(buffer);
+
+  const others = entries.filter((entry) => entry.name !== 'mimetype');
+  assert.ok(others.length > 0);
+  others.forEach((entry) => assert.equal(entry.method, 8, `${entry.name} 应为 deflate`));
+
+  const uncompressed = entries.reduce((sum, entry) => sum + entry.size, 0);
+  assert.ok(buffer.length < uncompressed, 'deflate 后整包应小于未压缩内容和');
+
+  const chapter1 = entries.find((entry) => entry.name === 'OEBPS/chapter-1.xhtml');
+  assert.ok(chapter1, 'chapter-1.xhtml 应存在');
+  assert.ok(
+    chapter1.data.toString('utf8').includes(`<p>${'少年握剑，再走出一步。'.repeat(40)}</p>`),
+    '解压后的正文应完整一致',
+  );
+  const chapter20 = entries.find((entry) => entry.name === 'OEBPS/chapter-20.xhtml');
+  assert.ok(chapter20 && chapter20.data.toString('utf8').includes('第 20 章 第20章'));
 });
 
 test('container.xml 指向 OEBPS/content.opf；content.opf 为 EPUB 3 package 且章节项数一致', () => {

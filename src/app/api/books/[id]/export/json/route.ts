@@ -5,7 +5,7 @@ import { getBook, listBible, listChapters, listOutlines } from '@/lib/repo.js';
  * GET /api/books/[id]/export/json —— 导出整本书的 JSON 快照（version 1）。
  *
  * 快照结构（供 POST /api/books/import/json 反向导入）：
- *   { version: 1, exportedAt, book: { title, genre, summary, style },
+ *   { version: 1, exportedAt, book: { title, genre, summary, style, author },
  *     bible: [{ category, title, content }],
  *     outlines: [{ id, seq, title, summary, status }],
  *     chapters: [{ id, outlineId, seq, title, content, wordCount, summary, status }] }
@@ -109,6 +109,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
         genre: nullableString(book.genre),
         summary: nullableString(book.summary),
         style: nullableString(book.style),
+        author: nullableString(book.author),
       },
       bible: listBible(bookId).map(toBibleItem),
       outlines: listOutlines(bookId).map(toOutlineItem),

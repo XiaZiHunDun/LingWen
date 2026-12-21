@@ -85,7 +85,7 @@ export function generateCopyName(baseName, existingNames = []) {
  *
  * 单事务内依次完成：
  *   1. 取原书（不存在 → NotFoundError）；查询全表已有书名，生成不重复副本名；
- *   2. createBook 复制 genre / summary / style，写入新书名；
+ *   2. createBook 复制 genre / summary / style / author，写入新书名；
  *   3. replaceOutlines 复制全部大纲（seq / title / summary / status），
  *      并按插入顺序建立「原大纲 id → 新大纲 id」映射，供章节 outline_id 重挂；
  *   4. addBible 复制全部设定集条目（category / title / content）；
@@ -109,7 +109,7 @@ export function duplicateBook(bookId) {
       throw new NotFoundError(`书籍不存在：${sourceId}`);
     }
 
-    // 本表没有作者字段，因此用全表书名做重名判断（同作者在单表场景下等价于全表）。
+    // 书名在整个书架上唯一（不按作者分组），因此用全表书名做重名判断。
     const existingNames = db
       .prepare('SELECT title FROM books')
       .all()
@@ -124,6 +124,7 @@ export function duplicateBook(bookId) {
       genre: typeof source.genre === 'string' ? source.genre : null,
       summary: typeof source.summary === 'string' ? source.summary : null,
       style: typeof source.style === 'string' ? source.style : null,
+      author: typeof source.author === 'string' ? source.author : null,
     });
     const newBookId = Number(book.id);
 

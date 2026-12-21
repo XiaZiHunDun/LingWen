@@ -6,7 +6,7 @@ import { countWords } from '@/lib/wordcount.js';
  * POST /api/books/import/json —— 从 JSON 快照导入一本书。
  *
  * 请求体即 GET /api/books/[id]/export/json 产出的快照：
- *   { version: 1, book: { title, genre, summary, style }, bible: [...], outlines: [...], chapters: [...] }
+ *   { version: 1, book: { title, genre, summary, style, author }, bible: [...], outlines: [...], chapters: [...] }
  *
  * 处理要点：
  *   1. 校验 version === 1、book.title 去空白后非空、chapters 是数组；bible/outlines 非数组按空数组。
@@ -103,6 +103,7 @@ export async function POST(req: Request) {
     const genre = nullableString(bookInput.genre);
     const summary = nullableString(bookInput.summary);
     const style = nullableString(bookInput.style);
+    const author = nullableString(bookInput.author);
 
     const bibleItems: unknown[] = Array.isArray(body.bible) ? body.bible : [];
     const outlineItems: unknown[] = Array.isArray(body.outlines) ? body.outlines : [];
@@ -111,8 +112,8 @@ export async function POST(req: Request) {
     const db = getDb();
     const countTitle = db.prepare('SELECT COUNT(*) AS n FROM books WHERE title = ?');
     const insertBook = db.prepare(
-      `INSERT INTO books (title, genre, summary, style, created_at, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`,
+      `INSERT INTO books (title, genre, summary, style, author, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     );
     const insertBible = db.prepare(
       'INSERT INTO bible (book_id, category, title, content) VALUES (?, ?, ?, ?)',
@@ -134,7 +135,7 @@ export async function POST(req: Request) {
       const duplicate = existing !== undefined && Number(existing.n ?? 0) > 0;
       const finalTitle = duplicate ? `${title}${DUPLICATE_SUFFIX}` : title;
 
-      const bookInfo = insertBook.run(finalTitle, genre, summary, style);
+      const bookInfo = insertBook.run(finalTitle, genre, summary, style, author);
       const newBookId = Number(bookInfo.lastInsertRowid);
 
       // 2) 设定集条目。

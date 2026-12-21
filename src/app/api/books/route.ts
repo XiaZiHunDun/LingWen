@@ -57,6 +57,7 @@ export async function POST(req: Request) {
       genre: optionalString(body.genre),
       summary: optionalString(body.summary),
       style: optionalString(body.style),
+      author: optionalString(body.author),
     });
     return NextResponse.json({ book }, { status: 201 });
   } catch (err) {

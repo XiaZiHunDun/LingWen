@@ -91,17 +91,18 @@ function pickColumns(patch, allowed) {
 
 /**
  * 新建一本书。
- * @param {{ title: string, genre?: string|null, summary?: string|null, style?: string|null }} input
+ * @param {{ title: string, genre?: string|null, summary?: string|null, style?: string|null,
+ *   author?: string|null }} input
  * @returns {Record<string, unknown>} 新建的 camelCase book 行
  */
-export function createBook({ title, genre = null, summary = null, style = null }) {
+export function createBook({ title, genre = null, summary = null, style = null, author = null }) {
   const db = getDb();
   const info = db
     .prepare(
-      `INSERT INTO books (title, genre, summary, style, created_at, updated_at)
-       VALUES (?, ?, ?, ?, datetime('now'), datetime('now'))`,
+      `INSERT INTO books (title, genre, summary, style, author, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     )
-    .run(title, genre, summary, style);
+    .run(title, genre, summary, style, author);
   const row = db.prepare('SELECT * FROM books WHERE id = ?').get(info.lastInsertRowid);
   return mapRow(row);
 }
@@ -221,15 +222,16 @@ export function getBookExport(bookId) {
 }
 
 /**
- * 局部更新一本书：只更新 patch 中出现的 title/genre/summary/style，
+ * 局部更新一本书：只更新 patch 中出现的 title/genre/summary/style/author，
  * 并始终刷新 updated_at = datetime('now')。
  * @param {number} id
- * @param {{ title?: string, genre?: string|null, summary?: string|null, style?: string|null }} patch
+ * @param {{ title?: string, genre?: string|null, summary?: string|null, style?: string|null,
+ *   author?: string|null }} patch
  * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行
  */
 export function updateBook(id, patch) {
   const db = getDb();
-  const { columns, values } = pickColumns(patch ?? {}, ['title', 'genre', 'summary', 'style']);
+  const { columns, values } = pickColumns(patch ?? {}, ['title', 'genre', 'summary', 'style', 'author']);
   // 动态部分只有列名（来自固定白名单），值仍是占位符绑定。
   const assignments = columns.map((column) => `${column} = ?`);
   assignments.push("updated_at = datetime('now')");

@@ -29,7 +29,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
   }
 }
 
-/** PATCH /api/books/[id] —— 局部更新 title/genre/summary/style。 */
+/** PATCH /api/books/[id] —— 局部更新 title/genre/summary/style/author。 */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     initDb();
@@ -48,6 +48,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       genre?: string | null;
       summary?: string | null;
       style?: string | null;
+      author?: string | null;
     } = {};
     if (Object.prototype.hasOwnProperty.call(body, 'title')) {
       const title = body.title;
@@ -61,6 +62,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       patch.summary = optionalString(body.summary);
     }
     if (Object.prototype.hasOwnProperty.call(body, 'style')) patch.style = optionalString(body.style);
+    if (Object.prototype.hasOwnProperty.call(body, 'author')) {
+      patch.author = optionalString(body.author);
+    }
 
     if (getBook(bookId) === undefined) {
       return NextResponse.json({ error: '书籍不存在' }, { status: 404 });

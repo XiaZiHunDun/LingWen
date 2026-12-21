@@ -44,6 +44,7 @@ CREATE TABLE IF NOT EXISTS books (
   genre       TEXT,
   summary     TEXT,
   style       TEXT,
+  author      TEXT,
   created_at  TEXT,
   updated_at  TEXT
 );
@@ -242,6 +243,8 @@ function migrate(db) {
   ensureColumn(db, 'bible', 'aliases', 'TEXT');
   // chapters.volume：自由文本卷名（如「第一卷 风起」），老库在此自动补列。
   ensureColumn(db, 'chapters', 'volume', 'TEXT');
+  // books.author：作者署名，老库在此自动补列。
+  ensureColumn(db, 'books', 'author', 'TEXT');
 }
 
 /**

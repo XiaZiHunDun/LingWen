@@ -5,6 +5,7 @@ import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
 import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
 import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
+import { DIFF_LINE_LIMIT, diffLines } from '../../../lib/chapter-revision-diff.js';
 import {
   CHARACTER_STATUSES,
   characterFormValues,
@@ -310,86 +311,6 @@ function revisionSourceLabel(source: string): string {
   return REVISION_SOURCE_LABELS[source] ?? source;
 }
 
-/** 对比时单侧最多比较的行数（超出只对比前 N 行并提示）。 */
-const DIFF_LINE_LIMIT = 2000;
-
-/** 对齐后的单行：left/right 为 null 表示该侧渲染占位行（保证左右行严格对齐）。 */
-interface DiffAlignRow {
-  left: string | null;
-  right: string | null;
-  kind: 'same' | 'del' | 'add';
-}
-
-/** 正文 → 行数组：统一换行符，丢掉末尾多余的空行。 */
-function splitDiffLines(text: string): string[] {
-  const normalized = text.replace(/\r\n?/g, '\n');
-  if (normalized === '') return [];
-  const lines = normalized.split('\n');
-  if (lines.length > 1 && lines[lines.length - 1] === '') lines.pop();
-  return lines;
-}
-
-/**
- * 手写行级 LCS diff（不引第三方库）：
- * dp[i][j] = left[i:] 与 right[j:] 的最长公共子序列长度，
- * 再从左上回溯产出对齐行序列：删除行只出左边、新增行只出右边，另一侧为 null 占位。
- * 任一版本超过 limit 行时只比较前 limit 行，并回传 truncated 供 UI 提示。
- */
-function diffLines(
-  leftText: string,
-  rightText: string,
-  limit: number = DIFF_LINE_LIMIT,
-): { rows: DiffAlignRow[]; added: number; removed: number; truncated: boolean } {
-  const leftAll = splitDiffLines(leftText);
-  const rightAll = splitDiffLines(rightText);
-  const truncated = leftAll.length > limit || rightAll.length > limit;
-  const left = truncated ? leftAll.slice(0, limit) : leftAll;
-  const right = truncated ? rightAll.slice(0, limit) : rightAll;
-  const n = left.length;
-  const m = right.length;
-  const width = m + 1;
-  const dp = new Uint32Array((n + 1) * width);
-  for (let i = n - 1; i >= 0; i -= 1) {
-    for (let j = m - 1; j >= 0; j -= 1) {
-      dp[i * width + j] =
-        left[i] === right[j]
-          ? dp[(i + 1) * width + j + 1] + 1
-          : Math.max(dp[(i + 1) * width + j], dp[i * width + j + 1]);
-    }
-  }
-  const rows: DiffAlignRow[] = [];
-  let added = 0;
-  let removed = 0;
-  let i = 0;
-  let j = 0;
-  while (i < n && j < m) {
-    if (left[i] === right[j]) {
-      rows.push({ left: left[i], right: right[j], kind: 'same' });
-      i += 1;
-      j += 1;
-    } else if (dp[(i + 1) * width + j] >= dp[i * width + j + 1]) {
-      rows.push({ left: left[i], right: null, kind: 'del' });
-      removed += 1;
-      i += 1;
-    } else {
-      rows.push({ left: null, right: right[j], kind: 'add' });
-      added += 1;
-      j += 1;
-    }
-  }
-  while (i < n) {
-    rows.push({ left: left[i], right: null, kind: 'del' });
-    removed += 1;
-    i += 1;
-  }
-  while (j < m) {
-    rows.push({ left: null, right: right[j], kind: 'add' });
-    added += 1;
-    j += 1;
-  }
-  return { rows, added, removed, truncated };
-}
-
 /** 版本时间：库里存 UTC 'YYYY-MM-DD HH:MM:SS'，展示成本地 MM-DD HH:mm。 */
 function formatRevisionTime(value: string): string {
   const matched = /^(\d{4})-(\d{2})-(\d{2})[ T](\d{2}):(\d{2}):(\d{2})$/.exec(value.trim());
@@ -474,6 +395,10 @@ export default function BookDetailPage() {
   const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
   // 是否处于「与当前正文对比」并排视图（仅前端口径，不落库）。
   const [revisionCompare, setRevisionCompare] = useState(false);
+  // 对比右栏目标：null = 编辑器当前正文；否则为另一条历史版本详情（A/B 对比）。
+  const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
+  const [compareTarget, setCompareTarget] = useState<ChapterRevisionDetail | null>(null);
+  const [compareTargetLoading, setCompareTargetLoading] = useState(false);
 
   // 大纲：可编辑行 + 当前展开编辑的行 key 与草稿
   const [outlineRows, setOutlineRows] = useState<OutlineRow[]>([]);
@@ -877,6 +802,10 @@ export default function BookDetailPage() {
     setRevisions([]);
     setRevisionPreview(null);
     setRestoringRevisionId(null);
+    setRevisionCompare(false);
+    setCompareTargetId(null);
+    setCompareTarget(null);
+    setCompareTargetLoading(false);
   }, [selectedId]);
 
   const refreshOutlines = useCallback(async () => {
@@ -2463,8 +2392,42 @@ export default function BookDetailPage() {
       if (selectedIdRef.current !== chapterId) return;
       setRevisionPreview(data.revision);
       setRevisionCompare(false);
+      setCompareTargetId(null);
+      setCompareTarget(null);
+      setCompareTargetLoading(false);
     } catch (err) {
       setActionError(toMessage(err));
+    }
+  };
+
+  /**
+   * 切换对比右栏目标：传 null 回到「当前正文」，否则拉取该条历史版本详情做 A/B 对比。
+   * 拉取期间保持旧内容并展示「加载中…」，失败回退到当前正文并提示错误。
+   */
+  const handleCompareTargetChange = async (targetId: string | null) => {
+    const chapterId = selectedId;
+    if (chapterId === null) return;
+    if (targetId === null) {
+      setCompareTargetId(null);
+      setCompareTarget(null);
+      setCompareTargetLoading(false);
+      return;
+    }
+    setCompareTargetId(targetId);
+    setCompareTargetLoading(true);
+    setActionError(null);
+    try {
+      const data = await getJson<{ revision: ChapterRevisionDetail }>(
+        `/api/chapters/${chapterId}/revisions/${targetId}`,
+      );
+      if (selectedIdRef.current !== chapterId) return;
+      setCompareTarget(data.revision);
+    } catch (err) {
+      setActionError(toMessage(err));
+      setCompareTargetId(null);
+      setCompareTarget(null);
+    } finally {
+      setCompareTargetLoading(false);
     }
   };
 
@@ -2497,6 +2460,9 @@ export default function BookDetailPage() {
       setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
       setRevisionPreview(null);
       setRevisionCompare(false);
+      setCompareTargetId(null);
+      setCompareTarget(null);
+      setCompareTargetLoading(false);
       showNotice('已恢复历史版本');
       await loadRevisions();
       await refreshChapters();
@@ -3901,6 +3867,9 @@ export default function BookDetailPage() {
                           onClick={() => {
                             setRevisionCompare(false);
                             setRevisionPreview(null);
+                            setCompareTargetId(null);
+                            setCompareTarget(null);
+                            setCompareTargetLoading(false);
                           }}
                         >
                           关闭预览
@@ -3908,12 +3877,47 @@ export default function BookDetailPage() {
                       </div>
                       {revisionCompare ? (
                         (() => {
-                          // 右栏取编辑器当前 content state（含未保存改动）。
-                          const diff = diffLines(revisionPreview.content ?? '', editContent);
+                          // 右栏默认取编辑器当前 content state（含未保存改动）；
+                          // 选定 compareTarget 后改为另一条历史版本的正文，做 A/B 对比。
+                          const rightContent =
+                            compareTarget !== null ? (compareTarget.content ?? '') : editContent;
+                          const diff = diffLines(revisionPreview.content ?? '', rightContent);
+                          const rightLabel =
+                            compareTarget !== null
+                              ? `${formatRevisionTime(compareTarget.createdAt)} · ${revisionSourceLabel(compareTarget.source)}`
+                              : '当前正文';
                           return (
                             <div className="stack diff-compare">
                               <div className="toolbar diff-compare-head">
-                                <span className="muted">左：历史版本 · 右：当前正文</span>
+                                <label
+                                  className="muted"
+                                  style={{ display: 'flex', alignItems: 'center', gap: 6 }}
+                                >
+                                  <span>右栏</span>
+                                  <select
+                                    value={compareTargetId ?? ''}
+                                    aria-label="选择对比右栏"
+                                    disabled={compareTargetLoading}
+                                    onChange={(event) => {
+                                      const value = event.target.value;
+                                      void handleCompareTargetChange(value === '' ? null : value);
+                                    }}
+                                  >
+                                    <option value="">当前正文</option>
+                                    {revisions
+                                      .filter((item) => item.id !== revisionPreview.id)
+                                      .map((item) => (
+                                        <option key={`compare-option-${item.id}`} value={item.id}>
+                                          {formatRevisionTime(item.createdAt)} ·{' '}
+                                          {revisionSourceLabel(item.source)}
+                                        </option>
+                                      ))}
+                                  </select>
+                                </label>
+                                <span className="muted">
+                                  左：{formatRevisionTime(revisionPreview.createdAt)} · 右：
+                                  {compareTargetLoading ? '加载中…' : rightLabel}
+                                </span>
                                 <span className="diff-stats">
                                   <span className="diff-stat-add">+{diff.added} 行</span>
                                   <span className="diff-stat-del">-{diff.removed} 行</span>
@@ -3943,7 +3947,10 @@ export default function BookDetailPage() {
                                     </div>
                                   ))}
                                 </div>
-                                <div className="diff-col" aria-label="当前正文对比栏">
+                                <div
+                                  className="diff-col"
+                                  aria-label={compareTarget !== null ? '历史版本对比栏' : '当前正文对比栏'}
+                                >
                                   {diff.rows.map((row, index) => (
                                     <div
                                       key={`diff-right-${index}`}
@@ -3991,7 +3998,15 @@ export default function BookDetailPage() {
                           type="button"
                           className="btn"
                           aria-pressed={revisionCompare}
-                          onClick={() => setRevisionCompare((prev) => !prev)}
+                          onClick={() => {
+                            // 退出对比时一并清掉右栏目标，下次进入重新从「当前正文」开始。
+                            if (revisionCompare) {
+                              setCompareTargetId(null);
+                              setCompareTarget(null);
+                              setCompareTargetLoading(false);
+                            }
+                            setRevisionCompare((prev) => !prev);
+                          }}
                         >
                           {revisionCompare ? '退出对比' : '对比当前'}
                         </button>
