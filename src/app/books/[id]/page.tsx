@@ -399,6 +399,7 @@ export default function BookDetailPage() {
   const [revisionPreview, setRevisionPreview] = useState<ChapterRevisionDetail | null>(null);
   const [revisionsLoading, setRevisionsLoading] = useState(false);
   const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
+  const [deletingRevisionId, setDeletingRevisionId] = useState<string | null>(null);
   // 是否处于「与当前正文对比」并排视图（仅前端口径，不落库）。
   const [revisionCompare, setRevisionCompare] = useState(false);
   // 版本备注编辑：输入草稿 + 保存中标记（只针对当前预览的那条版本）。
@@ -2619,6 +2620,46 @@ export default function BookDetailPage() {
     }
   };
 
+  /**
+   * 删除历史版本：window.confirm 二次确认 → DELETE .../revisions/[revisionId]。
+   * 成功后刷新版本列表；若预览的正是被删版本则一并关闭预览与对比。
+   */
+  const handleDeleteRevision = async (revision: { id: string; createdAt: string }) => {
+    const chapterId = selectedId;
+    if (chapterId === null) return;
+    const confirmed = window.confirm(
+      `确定删除 ${formatRevisionTime(revision.createdAt)} 的历史版本吗？删除后不可恢复。`,
+    );
+    if (!confirmed) return;
+    setDeletingRevisionId(revision.id);
+    setActionError(null);
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/revisions/${revision.id}`, {
+        method: 'DELETE',
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      if (selectedIdRef.current !== chapterId) return;
+      if (revisionPreview?.id === revision.id) {
+        setRevisionPreview(null);
+        setRevisionCompare(false);
+        setCompareTargetId(null);
+        setCompareTarget(null);
+        setCompareTargetLoading(false);
+      }
+      if (compareTarget?.id === revision.id) {
+        setCompareTargetId(null);
+        setCompareTarget(null);
+        setCompareTargetLoading(false);
+      }
+      showNotice('已删除历史版本');
+      await loadRevisions();
+    } catch (err) {
+      setActionError(toMessage(err));
+    } finally {
+      setDeletingRevisionId(null);
+    }
+  };
+
   // 创作助手：POST /api/books/[id]/assist，流式 text/plain 累加到末尾的助手消息。
   const handleAssistSend = async () => {
     const question = assistInput.trim();
@@ -3992,15 +4033,18 @@ export default function BookDetailPage() {
                     <p className="muted">{revisionsLoading ? '加载中…' : '暂无历史版本'}</p>
                   ) : (
                     revisions.map((revision) => (
-                      <button
+                      <div
                         key={`revision-${revision.id}`}
-                        type="button"
-                        className="btn"
-                        onClick={() => {
-                          void handleOpenRevision(revision);
-                        }}
-                        style={{ display: 'block', width: '100%', textAlign: 'left' }}
+                        style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}
                       >
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            void handleOpenRevision(revision);
+                          }}
+                          style={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left' }}
+                        >
                         <span className="muted">{formatRevisionTime(revision.createdAt)}</span>
                         <span className="badge">{revisionSourceLabel(revision.source)}</span>
                         <span className="muted">{revision.wordCount} 字</span>
@@ -4014,7 +4058,19 @@ export default function BookDetailPage() {
                             {revision.preview}
                           </span>
                         ) : null}
-                      </button>
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            void handleDeleteRevision(revision);
+                          }}
+                          disabled={deletingRevisionId !== null || restoringRevisionId !== null}
+                          aria-label={`删除 ${formatRevisionTime(revision.createdAt)} 的版本`}
+                        >
+                          {deletingRevisionId === revision.id ? '删除中…' : '删除'}
+                        </button>
+                      </div>
                     ))
                   )}
                   {revisionPreview !== null ? (

@@ -1625,3 +1625,61 @@ export function pruneChapterRevisions(chapterId, keep = 20) {
     .run(chapterId, chapterId, limit);
   return info.changes;
 }
+
+/** 删除版本快照时的错误码：章节不存在。 */
+export const REVISION_DELETE_CHAPTER_NOT_FOUND = 'CHAPTER_NOT_FOUND';
+/** 删除版本快照时的错误码：快照不存在（或不属于该章节）。 */
+export const REVISION_DELETE_NOT_FOUND = 'REVISION_NOT_FOUND';
+/** 删除版本快照时的错误码：该章节只剩最后一条快照，不允许删除。 */
+export const REVISION_DELETE_LAST_ONE = 'LAST_REVISION';
+
+/**
+ * 构造带 code 的错误，便于路由层按 code 映射 HTTP 状态码。
+ * @param {string} code
+ * @param {string} message
+ * @returns {Error & { code: string }}
+ */
+function revisionDeleteError(code, message) {
+  const error = /** @type {Error & { code: string }} */ (new Error(message));
+  error.code = code;
+  return error;
+}
+
+/**
+ * 删除某章节的一条历史版本快照。
+ *
+ * 约定：
+ *   1. 章节不存在 → 抛 code='CHAPTER_NOT_FOUND'；
+ *   2. 快照不存在，或快照不属于该章节 → 抛 code='REVISION_NOT_FOUND'；
+ *   3. 该章节只剩这 1 条快照 → 抛 code='LAST_REVISION'（保证至少保留一条历史）。
+ *
+ * @param {number|string} chapterId 章节 id
+ * @param {string} revisionId 版本快照 id
+ * @returns {{ id: string }} 被删除的快照 id
+ */
+export function deleteChapterRevision(chapterId, revisionId) {
+  const db = getDb();
+  const chapter = db.prepare('SELECT id FROM chapters WHERE id = ?').get(chapterId);
+  if (chapter === undefined) {
+    throw revisionDeleteError(REVISION_DELETE_CHAPTER_NOT_FOUND, '章节不存在');
+  }
+  const revision = /** @type {Record<string, unknown> | undefined} */ (
+    db.prepare('SELECT id, chapter_id FROM chapter_revisions WHERE id = ?').get(revisionId)
+  );
+  if (revision === undefined || Number(revision.chapter_id) !== Number(chapterId)) {
+    throw revisionDeleteError(REVISION_DELETE_NOT_FOUND, '版本快照不存在');
+  }
+  const total = /** @type {{ total: number }} */ (
+    db
+      .prepare('SELECT COUNT(*) AS total FROM chapter_revisions WHERE chapter_id = ?')
+      .get(chapterId)
+  ).total;
+  if (total <= 1) {
+    throw revisionDeleteError(REVISION_DELETE_LAST_ONE, '至少需要保留一条历史版本');
+  }
+  db.prepare('DELETE FROM chapter_revisions WHERE id = ? AND chapter_id = ?').run(
+    revisionId,
+    chapterId,
+  );
+  return { id: String(revisionId) };
+}

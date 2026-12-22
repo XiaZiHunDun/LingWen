@@ -22,7 +22,7 @@
 - 章节：新建、删除、上移/下移、批量删除、按大纲建章、批量建章、草稿/定稿状态、只看未定稿。
 - 卷/分册（最小版）：章节可设置自由文本卷名；目录按卷分组；新建章节继承当前卷；支持批量设卷、整卷改名/合并/清除。
 - 卷管理页 `/books/[id]/volumes`：把一本书的卷列成「卷名 · N 章 · M 字」（空卷 / 无未分卷章节时输出「0 章 · 0 字」占位），每卷可直接改名或清除卷（复用 `PATCH /api/books/[id]/volumes`，成功后就地刷新统计）；卷列表与统计由 `volume-stats.js` 纯函数 `buildVolumeList` / `formatVolumeLine` 从章节汇总，不新增表。入口：书架卡片「卷管理」按钮 + `/books/[id]` 布局层导航（`books/[id]/layout.tsx`：返回书库 / 卷管理）。
-- 版本历史：每章正文快照（手动/生成/恢复/恢复前），最多保留 20 条；可只读预览、为快照添加/修改/清空备注（≤50 字，PATCH `/api/chapters/[id]/revisions/[revisionId]`）、与当前正文或任意另一条历史版本并排 diff（A/B 对比，左右栏按行对齐，超出 2000 行仅对比前 2000 行并提示）、二次确认恢复。
+- 版本历史：每章正文快照（手动/生成/恢复/恢复前），最多保留 20 条；可只读预览、为快照添加/修改/清空备注（≤50 字，PATCH `/api/chapters/[id]/revisions/[revisionId]`）、与当前正文或任意另一条历史版本并排 diff（A/B 对比，左右栏按行对齐，超出 2000 行仅对比前 2000 行并提示）、二次确认恢复、删除单条快照（版本历史列表每条旁有「删除」按钮，调用 DELETE `/api/chapters/[id]/revisions/[revisionId]`，成功后就地刷新列表并收起已删除快照的预览/对比；每章至少保留 1 条快照，只剩 1 条时后端拒绝并提示）。
 - 自动保存：编辑停顿 1.5s 静默保存，保存状态机（已保存/未保存/保存中/保存失败），Cmd/Ctrl+S，离开页面前拦截未保存。
 - 并发保护：`chapters.version` 乐观锁，每次写入（正文/标题/卷/状态/排序，以及 AI 生成、润色应用、版本恢复、改名同步、批量替换等落库路径）都 +1；保存时回传客户端持有的版本号，不一致返回 409 + 当前行，前端回读服务端最新内容并提示，避免后保存者静默覆盖前者。带版本保存走 `UPDATE ... WHERE id = ? AND version = ?` 原子条件更新（`updateChapterIfVersion`），并发写入时 changes = 0 返回 409 且不产生多余快照；仅元数据被本页其它操作推高版本时（内容与基线一致）自动采用新版本静默重试一次。
 
@@ -71,6 +71,7 @@
 
 - 书籍：`/api/books`、`/api/books/[id]`、`/api/books/[id]/duplicate`、`/api/books/[id]/stats`、`/api/books/[id]/check`、`/api/books/[id]/assist`
 - 章节：`/api/books/[id]/chapters`、`/api/books/[id]/chapters/batch`、`/api/books/[id]/chapters/generate-batch`、`/api/chapters/[id]`、`/api/chapters/[id]/generate|polish|review|summary|context|extract-bible|export|revisions*`
+  - 版本快照：`/api/chapters/[id]/revisions`、`/api/chapters/[id]/revisions/[revisionId]`（GET 读全文 / PATCH 改备注 / DELETE 删除单条）、`/api/chapters/[id]/revisions/[revisionId]/restore`
 - 大纲/设定：`/api/books/[id]/outline`、`/api/books/[id]/bible`、`/api/bible/[id]`
 - 卷：`/api/books/[id]/volumes`（整卷改名/合并/清除）
 - 导入导出：`/api/books/[id]/export`、`/api/books/[id]/export/json`、`/api/books/import/json`、`/api/books/import/markdown*`
