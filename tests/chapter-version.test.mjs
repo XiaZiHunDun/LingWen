@@ -16,6 +16,7 @@ import {
   restoreChapterRevision,
   setChaptersVolume,
   updateChapter,
+  updateChapterIfVersion,
 } from '../src/lib/repo.js';
 
 /**
@@ -61,6 +62,29 @@ test('updateChapter：只改元数据（title / status / seq）同样 version +1
 test('updateChapter：空 patch（只刷 updated_at）也 version +1', (t) => {
   const { chapterId } = freshBookAndChapter(t);
   assert.equal(updateChapter(chapterId, {}).version, 2);
+});
+
+test('updateChapterIfVersion：版本匹配时写入并 +1，过期版本返回冲突且不覆盖', (t) => {
+  const { chapterId } = freshBookAndChapter(t);
+  const initial = getChapter(chapterId);
+  assert.equal(initial.version, 1);
+
+  const saved = updateChapterIfVersion(chapterId, { content: '版本匹配的修改' }, 1);
+  assert.equal(saved.ok, true);
+  assert.equal(saved.chapter.version, 2);
+  assert.equal(getChapter(chapterId).content, '版本匹配的修改');
+
+  // 另一个页面还拿着旧版本 1 来保存：必须冲突，且正文保持第一次写入的结果。
+  const stale = updateChapterIfVersion(chapterId, { content: '过期版本的覆盖' }, 1);
+  assert.equal(stale.ok, false);
+  assert.equal(stale.reason, 'conflict');
+  assert.equal(stale.chapter.version, 2);
+  assert.equal(stale.chapter.content, '版本匹配的修改');
+  assert.equal(getChapter(chapterId).content, '版本匹配的修改');
+
+  const missing = updateChapterIfVersion(999999, { content: 'x' }, 1);
+  assert.equal(missing.ok, false);
+  assert.equal(missing.reason, 'not_found');
 });
 
 test('renameVolume / setChaptersVolume 改卷名时 version +1', (t) => {

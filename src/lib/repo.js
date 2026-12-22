@@ -1154,6 +1154,43 @@ export function updateChapter(id, patch) {
 }
 
 /**
+ * 带版本号条件的局部更新（乐观锁原子写入）：只有当前 version 等于 expectedVersion 才更新。
+ * 用单条 `UPDATE ... WHERE id = ? AND version = ?` 判定，避免「读旧行 → await 解析请求 → 无条件写」
+ * 期间被其他页面并发更新后静默覆盖；changes = 0 时回读最新行供调用方返回 409 冲突。
+ * @param {number} id
+ * @param {{ outlineId?: number|null, seq?: number|null, title?: string|null,
+ *   content?: string|null, summary?: string|null, status?: string|null,
+ *   volume?: string|null, wordCount?: number|null }} patch
+ * @param {number} expectedVersion
+ * @returns {{ ok: true, chapter: Record<string, unknown> }
+ *   | { ok: false, reason: 'not_found' }
+ *   | { ok: false, reason: 'conflict', chapter: Record<string, unknown> }}
+ */
+export function updateChapterIfVersion(id, patch, expectedVersion) {
+  const db = getDb();
+  const { columns, values } = pickColumns(patch ?? {}, [
+    'outlineId',
+    'seq',
+    'title',
+    'content',
+    'summary',
+    'status',
+    'volume',
+    'wordCount',
+  ]);
+  const assignments = columns.map((column) => `${column} = ?`);
+  assignments.push("updated_at = datetime('now')");
+  assignments.push('version = COALESCE(version, 0) + 1');
+  const result = db
+    .prepare(`UPDATE chapters SET ${assignments.join(', ')} WHERE id = ? AND version = ?`)
+    .run(...values, id, expectedVersion);
+  const row = mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
+  if (row === undefined) return { ok: false, reason: 'not_found' };
+  if (result.changes === 0) return { ok: false, reason: 'conflict', chapter: row };
+  return { ok: true, chapter: row };
+}
+
+/**
  * 整书卷重命名：把某本书里「规范化后等于 from」的所有章节改成 to（改名 / 合并 / 清除共用）。
  * 旧卷名比较先走 volume-match 的规范化（剥首尾不可见空白，含全角空格 U+3000、
  * 不间断空格 U+00A0 等），因此库里带首尾空白的历史卷名也能命中；

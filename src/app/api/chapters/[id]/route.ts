@@ -7,6 +7,7 @@ import {
   pruneChapterRevisions,
   recordWritingDelta,
   updateChapter,
+  updateChapterIfVersion,
 } from '@/lib/repo.js';
 import { countWords } from '@/lib/wordcount.js';
 
@@ -77,21 +78,23 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (chapterId === null) {
       return NextResponse.json({ error: 'id 非法：必须是数字' }, { status: 400 });
     }
+    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
+    // 解析完请求体后再读旧行，避免在 await 之前读到的旧版本/旧正文过期。
     const existing = getChapter(chapterId);
     if (existing === undefined) {
       return NextResponse.json({ error: '章节不存在' }, { status: 404 });
     }
 
-    const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-
     // 乐观锁：客户端可带上它读到的 version（chapters.version，每次写入 +1）。
     // 传了且与库内不一致 → 409 并把当前行回给客户端（由前端展示冲突/覆盖提示）；
     // 不传（老客户端）或非有限整数 → 不做校验，保持向后兼容。
+    let expectedVersion: number | undefined;
     if (Object.prototype.hasOwnProperty.call(body, 'version')) {
       const rawVersion = body.version;
       if (typeof rawVersion === 'number' && Number.isFinite(rawVersion)) {
+        expectedVersion = Math.floor(rawVersion);
         const currentVersion = typeof existing.version === 'number' ? existing.version : 0;
-        if (Math.floor(rawVersion) !== currentVersion) {
+        if (expectedVersion !== currentVersion) {
           const current = existing as Record<string, unknown>;
           return NextResponse.json(
             {
@@ -152,17 +155,41 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     // 写作日历：新旧正文的字数净差（差为 0 时不写 writing_sessions）。
     const wordDelta =
       typeof body.content === 'string' ? (patch.wordCount ?? 0) - countWords(oldContent) : 0;
+
+    // 带 version 时走条件更新（WHERE id = ? AND version = ?），
+    // 即使解析请求体期间被其他页面并发更新，也不会静默覆盖，而是返回 409。
+    let updated: Record<string, unknown> | undefined;
+    if (expectedVersion === undefined) {
+      updated = updateChapter(chapterId, patch) as Record<string, unknown> | undefined;
+    } else {
+      const saved = updateChapterIfVersion(chapterId, patch, expectedVersion);
+      if (!saved.ok) {
+        if (saved.reason === 'not_found') {
+          return NextResponse.json({ error: '章节不存在' }, { status: 404 });
+        }
+        const current = saved.chapter;
+        return NextResponse.json(
+          {
+            error: '章节已被其他页面更新，请刷新后再保存',
+            conflict: true,
+            chapter: { ...current, status: outStatus(current.status) },
+          },
+          { status: 409 },
+        );
+      }
+      updated = saved.chapter;
+    }
+    if (updated === undefined) {
+      return NextResponse.json({ error: '章节不存在' }, { status: 404 });
+    }
+
+    // 写入成功后再存旧正文快照，冲突/失败时不产生多余版本记录。
     if (
       typeof body.content === 'string' &&
       body.content !== oldContent &&
       oldContent.trim() !== ''
     ) {
       createChapterRevision({ chapterId, content: oldContent, source: 'manual' });
-    }
-
-    const updated = updateChapter(chapterId, patch);
-    if (updated === undefined) {
-      return NextResponse.json({ error: '章节不存在' }, { status: 404 });
     }
 
     // 保存成功后把字数净增量写入写作会话（差为 0 时 recordWritingDelta 自动忽略）。
