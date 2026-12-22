@@ -1066,6 +1066,22 @@ export default function BookDetailPage() {
   };
 
   /**
+   * 复制当前编辑中的正文到系统剪贴板（取 editContent，含未保存改动）。
+   * 复用 showNotice 提示：成功「已复制正文」，失败（无剪贴板权限 / 非安全上下文等）「复制失败」。
+   */
+  const handleCopyContent = async () => {
+    try {
+      if (typeof navigator === 'undefined' || !navigator.clipboard?.writeText) {
+        throw new Error('clipboard unavailable');
+      }
+      await navigator.clipboard.writeText(editContent);
+      showNotice('已复制正文');
+    } catch {
+      showNotice('复制失败');
+    }
+  };
+
+  /**
    * 阅读模式内上一章 / 下一章：复用统一入口 handleSelectChapter，
    * 保留未保存草稿的 window.confirm 保护；用户点「取消」时完全不切换（selectedId 与编辑器内容都不变，阅读模式保持打开）。
    * 切换成功后编辑器状态由「切换选中章节时同步编辑态」的既有 effect 同步为新章节内容，
@@ -3863,6 +3879,8 @@ export default function BookDetailPage() {
               />
               <div className="toolbar">
                 <span className="muted">字数 {charCount}</span>
+                {/* 版本号：读 selectedChapter.version，缺省按 1。 */}
+                <span className="muted">{`版本 v${selectedChapter.version ?? 1}`}</span>
                 <span className="badge">draft</span>
                 {autoSaveText !== null ? <span className="muted">{autoSaveText}</span> : null}
               </div>
@@ -3891,6 +3909,16 @@ export default function BookDetailPage() {
                 {/* 阅读模式：全屏只读预览当前编辑器正文（含未保存改动）。 */}
                 <button type="button" className="btn btn-ghost" onClick={handleOpenReader}>
                   阅读模式
+                </button>
+                {/* 复制正文：把编辑中的 editContent 写入系统剪贴板，结果用 showNotice 提示。 */}
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    void handleCopyContent();
+                  }}
+                >
+                  复制正文
                 </button>
               </div>
               <div className="stack">
