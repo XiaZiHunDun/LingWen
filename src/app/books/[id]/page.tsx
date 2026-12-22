@@ -288,6 +288,7 @@ interface ChapterRevisionSummary {
   wordCount: number;
   createdAt: string;
   preview: string;
+  note: string | null;
 }
 
 /** 章节历史版本详情：含全文，用于只读预览与恢复。 */
@@ -298,6 +299,7 @@ interface ChapterRevisionDetail {
   wordCount: number | null;
   source: string;
   createdAt: string;
+  note: string | null;
 }
 
 /** 版本来源 → 中文标签（manual / generate / restore / pre-restore）。 */
@@ -399,6 +401,9 @@ export default function BookDetailPage() {
   const [restoringRevisionId, setRestoringRevisionId] = useState<string | null>(null);
   // 是否处于「与当前正文对比」并排视图（仅前端口径，不落库）。
   const [revisionCompare, setRevisionCompare] = useState(false);
+  // 版本备注编辑：输入草稿 + 保存中标记（只针对当前预览的那条版本）。
+  const [revisionNoteDraft, setRevisionNoteDraft] = useState('');
+  const [savingRevisionNote, setSavingRevisionNote] = useState(false);
   // 对比右栏目标：null = 编辑器当前正文；否则为另一条历史版本详情（A/B 对比）。
   const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
   const [compareTarget, setCompareTarget] = useState<ChapterRevisionDetail | null>(null);
@@ -2470,6 +2475,38 @@ export default function BookDetailPage() {
     }
   }, [selectedId]);
 
+  /**
+   * 保存当前预览版本的备注：PATCH 该版本，成功后就地更新预览与列表里的 note。
+   * 输入先 trim；后端按 50 字截断并回传结果，前端以返回值回写草稿。
+   */
+  const handleSaveRevisionNote = async () => {
+    const chapterId = selectedId;
+    const target = revisionPreview;
+    if (chapterId === null || target === null) return;
+    setActionError(null);
+    setSavingRevisionNote(true);
+    try {
+      const res = await fetch(`/api/chapters/${chapterId}/revisions/${target.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: revisionNoteDraft }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      const data = (await res.json()) as { revision: ChapterRevisionDetail };
+      if (selectedIdRef.current !== chapterId) return;
+      const savedNote = data.revision.note ?? null;
+      setRevisionPreview((prev) => (prev === null ? prev : { ...prev, note: savedNote }));
+      setRevisions((prev) =>
+        prev.map((item) => (item.id === target.id ? { ...item, note: savedNote } : item)),
+      );
+      setRevisionNoteDraft(savedNote ?? '');
+    } catch (err) {
+      setActionError(toMessage(err));
+    } finally {
+      setSavingRevisionNote(false);
+    }
+  };
+
   /** 点开某条历史版本：GET 详情拿全文，放进只读预览。 */
   const handleOpenRevision = async (revision: ChapterRevisionSummary) => {
     const chapterId = selectedId;
@@ -2481,6 +2518,7 @@ export default function BookDetailPage() {
       );
       if (selectedIdRef.current !== chapterId) return;
       setRevisionPreview(data.revision);
+      setRevisionNoteDraft(data.revision.note ?? '');
       setRevisionCompare(false);
       setCompareTargetId(null);
       setCompareTarget(null);
@@ -3935,6 +3973,11 @@ export default function BookDetailPage() {
                         <span className="muted">{formatRevisionTime(revision.createdAt)}</span>
                         <span className="badge">{revisionSourceLabel(revision.source)}</span>
                         <span className="muted">{revision.wordCount} 字</span>
+                        {revision.note !== null ? (
+                          <span className="muted" style={{ display: 'block' }}>
+                            备注：{revision.note}
+                          </span>
+                        ) : null}
                         {revision.preview !== '' ? (
                           <span className="muted" style={{ display: 'block' }}>
                             {revision.preview}
@@ -4075,6 +4118,30 @@ export default function BookDetailPage() {
                           aria-label="历史版本正文预览"
                         />
                       )}
+                      <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
+                        <input
+                          type="text"
+                          className="input"
+                          style={{ maxWidth: 280 }}
+                          placeholder="版本备注（≤50 字）"
+                          aria-label="版本备注"
+                          maxLength={50}
+                          value={revisionNoteDraft}
+                          onChange={(event) => {
+                            setRevisionNoteDraft(event.target.value);
+                          }}
+                        />
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            void handleSaveRevisionNote();
+                          }}
+                          disabled={savingRevisionNote}
+                        >
+                          {savingRevisionNote ? '保存中…' : '保存备注'}
+                        </button>
+                      </div>
                       <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
                         <button
                           type="button"

@@ -151,7 +151,8 @@ CREATE TABLE IF NOT EXISTS chapter_revisions (
   content     TEXT NOT NULL,
   word_count  INTEGER NOT NULL,
   source      TEXT NOT NULL,
-  created_at  TEXT NOT NULL
+  created_at  TEXT NOT NULL,
+  note        TEXT
 );
 
 -- 写作会话：每次章节正文净增删一条（book_id / chapter_id 仅作冗余索引，不做外键约束，
@@ -249,6 +250,8 @@ function migrate(db) {
   ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');
+  // chapter_revisions.note：版本备注（可空，≤50 字），老库在此自动补列，既有数据 note 为 NULL。
+  ensureColumn(db, 'chapter_revisions', 'note', 'TEXT');
 }
 
 /**

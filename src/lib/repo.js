@@ -1417,6 +1417,24 @@ export const CHAPTER_REVISION_SOURCES = ['manual', 'generate', 'restore', 'pre-r
 /** 列表预览长度（字符）。 */
 const PREVIEW_LENGTH = 80;
 
+/** 版本备注最大长度（字符），超限按截断处理。 */
+export const REVISION_NOTE_MAX_CHARS = 50;
+
+/**
+ * 归一化版本备注：非字符串一律视为「无备注」（null）；trim 后为空也视为 null；
+ * 长度上限 50 字，超出部分直接截断（不抛错，避免丢用户输入）。
+ * @param {unknown} note
+ * @returns {string|null}
+ */
+function normalizeRevisionNote(note) {
+  if (typeof note !== 'string') return null;
+  const trimmed = note.trim();
+  if (trimmed === '') return null;
+  return trimmed.length > REVISION_NOTE_MAX_CHARS
+    ? trimmed.slice(0, REVISION_NOTE_MAX_CHARS)
+    : trimmed;
+}
+
 /**
  * 校验版本来源，非法值直接抛错（避免脏数据入库）。
  * @param {unknown} source
@@ -1443,33 +1461,36 @@ function buildPreview(content) {
 /**
  * 新增一条章节版本快照。
  * word_count 由正文自动计算；created_at 用 datetime('now')；id 用 UUID。
- * @param {{ chapterId: number|string, content: string, source: string }} input
- * @returns {Record<string, unknown>} 新建的 camelCase 行（含全文 content）
+ * note 可选：trim 后为空视为无备注（存 NULL），超过 50 字按截断处理。
+ * @param {{ chapterId: number|string, content: string, source: string, note?: string|null }} input
+ * @returns {Record<string, unknown>} 新建的 camelCase 行（含全文 content 与 note）
  */
-export function createChapterRevision({ chapterId, content, source }) {
+export function createChapterRevision({ chapterId, content, source, note = null }) {
   const safeSource = assertRevisionSource(source);
   const text = typeof content === 'string' ? content : '';
+  const safeNote = normalizeRevisionNote(note);
   const db = getDb();
   const id = randomUUID();
   db.prepare(
-    `INSERT INTO chapter_revisions (id, chapter_id, content, word_count, source, created_at)
-     VALUES (?, ?, ?, ?, ?, datetime('now'))`,
-  ).run(id, chapterId, text, countWords(text), safeSource);
+    `INSERT INTO chapter_revisions (id, chapter_id, content, word_count, source, created_at, note)
+     VALUES (?, ?, ?, ?, ?, datetime('now'), ?)`,
+  ).run(id, chapterId, text, countWords(text), safeSource, safeNote);
   return mapRow(db.prepare('SELECT * FROM chapter_revisions WHERE id = ?').get(id));
 }
 
 /**
  * 列出某章节的版本快照（按时间倒序，最新在前）。
- * 只返回 id / source / wordCount / createdAt / preview，不带全文。
+ * 只返回 id / source / wordCount / createdAt / preview / note，不带全文。
  * @param {number|string} chapterId
- * @returns {Array<{ id: string, source: string, wordCount: number, createdAt: string, preview: string }>}
+ * @returns {Array<{ id: string, source: string, wordCount: number, createdAt: string,
+ *   preview: string, note: string|null }>}
  */
 export function listChapterRevisions(chapterId) {
   const db = getDb();
   const rows = /** @type {Array<Record<string, unknown>>} */ (
     db
       .prepare(
-        `SELECT id, source, word_count, created_at, content
+        `SELECT id, source, word_count, created_at, content, note
            FROM chapter_revisions
           WHERE chapter_id = ?
           ORDER BY created_at DESC, rowid DESC`,
@@ -1484,8 +1505,30 @@ export function listChapterRevisions(chapterId) {
       wordCount: Number(row.word_count ?? 0),
       createdAt: String(row.created_at ?? ''),
       preview: buildPreview(content),
+      note: typeof row.note === 'string' && row.note !== '' ? row.note : null,
     };
   });
+}
+
+/**
+ * 更新某条版本快照的备注：trim + 50 字截断，空串/null 视为清空备注（存 NULL）。
+ * 归属校验：快照必须存在且属于该章节，否则返回 undefined（调用方回 404）。
+ * @param {number|string} chapterId
+ * @param {string} revisionId
+ * @param {unknown} note
+ * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 版本行；
+ *   快照不存在或不属于该章节时返回 undefined
+ */
+export function updateChapterRevisionNote(chapterId, revisionId, note) {
+  const db = getDb();
+  const existing = /** @type {Record<string, unknown> | undefined} */ (
+    db.prepare('SELECT * FROM chapter_revisions WHERE id = ?').get(revisionId)
+  );
+  if (existing === undefined) return undefined;
+  if (Number(existing.chapter_id) !== Number(chapterId)) return undefined;
+  const safeNote = normalizeRevisionNote(note);
+  db.prepare('UPDATE chapter_revisions SET note = ? WHERE id = ?').run(safeNote, revisionId);
+  return mapRow(db.prepare('SELECT * FROM chapter_revisions WHERE id = ?').get(revisionId));
 }
 
 /**
