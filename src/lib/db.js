@@ -110,6 +110,8 @@ CREATE TABLE IF NOT EXISTS chapters (
   summary     TEXT,
   status      TEXT,
   volume      TEXT,
+  -- 乐观锁版本号：每次写入 +1，客户端保存时回传持有的版本号做冲突检测。
+  version     INTEGER NOT NULL DEFAULT 1,
   created_at  TEXT,
   updated_at  TEXT
 );
@@ -243,6 +245,8 @@ function migrate(db) {
   ensureColumn(db, 'bible', 'aliases', 'TEXT');
   // chapters.volume：自由文本卷名（如「第一卷 风起」），老库在此自动补列。
   ensureColumn(db, 'chapters', 'volume', 'TEXT');
+  // chapters.version：乐观锁版本号，老库补列后既有行默认 1。
+  ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');
 }

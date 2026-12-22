@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 
 import {
   UNGROUPED_VOLUME_LABEL,
+  buildVolumeList,
+  formatVolumeLine,
   formatVolumeStat,
   groupChaptersByVolume,
   normalizeVolumeName,
@@ -115,4 +117,106 @@ test('formatVolumeStat：输出「N 章 · M 字」，缺字段按 0 处理', ()
   assert.equal(formatVolumeStat({}), '0 章 · 0 字');
   assert.equal(formatVolumeStat(null), '0 章 · 0 字');
   assert.equal(formatVolumeStat(undefined), '0 章 · 0 字');
+});
+
+test('buildVolumeList：每卷一行，按首次出现排序，未分卷排最后', () => {
+  const list = buildVolumeList([
+    chapter(1, '第一卷', 100),
+    chapter(2, '第二卷', 50),
+    chapter(3, '第一卷', 200),
+    chapter(4, null, 10),
+  ]);
+
+  assert.deepEqual(
+    list.map((item) => [item.volume, item.label, item.chapterCount, item.wordCount, item.empty]),
+    [
+      ['第一卷', '第一卷', 2, 300, false],
+      ['第二卷', '第二卷', 1, 50, false],
+      ['', UNGROUPED_VOLUME_LABEL, 1, 10, false],
+    ],
+  );
+  assert.deepEqual(
+    list[0].chapters.map((item) => item.id),
+    [1, 3],
+  );
+});
+
+test('buildVolumeList：没有章节（空书）也返回一条 0 章 · 0 字的未分卷占位（空卷）', () => {
+  for (const input of [[], null, undefined]) {
+    const list = buildVolumeList(input);
+    assert.equal(list.length, 1);
+    assert.equal(list[0].volume, '');
+    assert.equal(list[0].label, UNGROUPED_VOLUME_LABEL);
+    assert.equal(list[0].chapterCount, 0);
+    assert.equal(list[0].wordCount, 0);
+    assert.equal(list[0].empty, true);
+    assert.equal(formatVolumeLine(list[0]), '未分卷 · 0 章 · 0 字');
+  }
+});
+
+test('buildVolumeList：章节全都分了卷时，未分卷是一条 0 章 · 0 字的空卷占位；includeUngrouped=false 可隐去', () => {
+  const input = [chapter(1, '第一卷', 100)];
+  const withPlaceholder = buildVolumeList(input);
+  assert.deepEqual(
+    withPlaceholder.map((item) => [item.volume, item.chapterCount, item.wordCount, item.empty]),
+    [
+      ['第一卷', 1, 100, false],
+      ['', 0, 0, true],
+    ],
+  );
+
+  const hidden = buildVolumeList(input, { includeUngrouped: false });
+  assert.deepEqual(
+    hidden.map((item) => item.volume),
+    ['第一卷'],
+  );
+
+  // 有真实未分卷章节时，includeUngrouped=false 也不能把真实分组丢掉。
+  const mixed = buildVolumeList([chapter(1, '第一卷', 100), chapter(2, '', 5)], {
+    includeUngrouped: false,
+  });
+  assert.deepEqual(
+    mixed.map((item) => [item.volume, item.chapterCount]),
+    [
+      ['第一卷', 1],
+      ['', 1],
+    ],
+  );
+});
+
+test('buildVolumeList：declaredVolumes 补出空卷（0 章 · 0 字），去重并忽略空白 / 非法卷名', () => {
+  const list = buildVolumeList([chapter(1, '第一卷', 100)], {
+    declaredVolumes: ['第二卷', '  第一卷  ', '', '   ', null, 42, '第二卷', ' 第三卷 '],
+  });
+
+  assert.deepEqual(
+    list.map((item) => [item.label, item.chapterCount, item.wordCount, item.empty]),
+    [
+      ['第一卷', 1, 100, false],
+      ['第二卷', 0, 0, true],
+      ['第三卷', 0, 0, true],
+      [UNGROUPED_VOLUME_LABEL, 0, 0, true],
+    ],
+  );
+  assert.deepEqual(list[1].chapters, []);
+});
+
+test('formatVolumeLine：「卷名 · N 章 · M 字」，空卷为「卷名 · 0 章 · 0 字」', () => {
+  assert.equal(formatVolumeLine({ label: '第一卷', chapterCount: 2, wordCount: 3000 }), '第一卷 · 2 章 · 3000 字');
+  assert.equal(formatVolumeLine({ volume: '第二卷', chapterCount: 0, wordCount: 0 }), '第二卷 · 0 章 · 0 字');
+  // 缺 label 时用 volume 兜底；卷名也缺 / 纯空白 → 未分卷
+  assert.equal(formatVolumeLine({ volume: '  第三卷 ', chapterCount: 1, wordCount: 5 }), '第三卷 · 1 章 · 5 字');
+  assert.equal(formatVolumeLine({ label: '  ', volume: null, chapterCount: 0, wordCount: 0 }), '未分卷 · 0 章 · 0 字');
+  assert.equal(formatVolumeLine({}), '未分卷 · 0 章 · 0 字');
+  assert.equal(formatVolumeLine(null), '未分卷 · 0 章 · 0 字');
+  assert.equal(formatVolumeLine(undefined), '未分卷 · 0 章 · 0 字');
+});
+
+test('卷管理面板（/books/[id]/volumes）走 buildVolumeList / formatVolumeLine 纯函数', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/books/[id]/volumes/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /buildVolumeList/);
+  assert.match(source, /formatVolumeLine/);
+  // 卷改名 / 清除卷复用整书卷重命名接口
+  assert.match(source, /\/volumes`/);
 });

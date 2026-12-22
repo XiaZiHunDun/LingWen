@@ -926,9 +926,10 @@ export function replaceOutlines(bookId, outlines = [], options = {}) {
   const updateWithStatus = db.prepare(
     'UPDATE outlines SET seq = ?, title = ?, summary = ?, status = ? WHERE id = ? AND book_id = ?',
   );
-  // 关联章节标题同步：book_id + outline_id 双条件，绝不跨书误改；只改 title 一列。
+  // 关联章节标题同步：book_id + outline_id 双条件，绝不跨书误改；只改 title 一列，
+  // 同时 version +1（标题变了，客户端持有的版本号应失效）。
   const syncChapterTitle = db.prepare(
-    'UPDATE chapters SET title = ? WHERE book_id = ? AND outline_id = ?',
+    'UPDATE chapters SET title = ?, version = COALESCE(version, 0) + 1 WHERE book_id = ? AND outline_id = ?',
   );
   // 删除大纲前先解除章关联：book_id + outline_id IN (...) 双条件，绝不跨书；
   // 只把 outline_id 置 NULL，不动 title / content / word_count / updated_at。
@@ -1125,6 +1126,7 @@ export function getChapter(id) {
  * 局部更新章节：只更新 patch 中出现的
  * outlineId / seq / title / content / summary / status / volume / wordCount，
  * 并始终刷新 updated_at = datetime('now')。
+ * 同时 version = COALESCE(version, 0) + 1（乐观锁版本号，返回行里即最新值）。
  * @param {number} id
  * @param {{ outlineId?: number|null, seq?: number|null, title?: string|null,
  *   content?: string|null, summary?: string|null, status?: string|null,
@@ -1145,6 +1147,8 @@ export function updateChapter(id, patch) {
   ]);
   const assignments = columns.map((column) => `${column} = ?`);
   assignments.push("updated_at = datetime('now')");
+  // 乐观锁版本号：每次写入 +1（含只改 seq / volume 等元数据的写入）。
+  assignments.push('version = COALESCE(version, 0) + 1');
   db.prepare(`UPDATE chapters SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id);
   return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
 }
@@ -1174,7 +1178,7 @@ export function renameVolume(bookId, from, to) {
   }
   if (ids.length === 0) return 0;
   const statement = db.prepare(
-    "UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE id = ? AND book_id = ?",
+    "UPDATE chapters SET volume = ?, updated_at = datetime('now'), version = COALESCE(version, 0) + 1 WHERE id = ? AND book_id = ?",
   );
   const updateAll = db.transaction((chapterIds) => {
     let changes = 0;
@@ -1201,7 +1205,7 @@ export function setChaptersVolume(bookId, chapterIds, volume) {
   const target = toVolumeValue(volume);
   const db = getDb();
   const statement = db.prepare(
-    "UPDATE chapters SET volume = ?, updated_at = datetime('now') WHERE id = ? AND book_id = ?",
+    "UPDATE chapters SET volume = ?, updated_at = datetime('now'), version = COALESCE(version, 0) + 1 WHERE id = ? AND book_id = ?",
   );
   const updateOne = db.transaction((chapterId) => statement.run(target, chapterId, bookId).changes > 0);
   let updated = 0;
@@ -1511,7 +1515,9 @@ export function restoreChapterRevision(id) {
     typeof revision.wordCount === 'number' ? revision.wordCount : countWords(content);
   const db = getDb();
   db.prepare(
-    `UPDATE chapters SET content = ?, word_count = ?, updated_at = datetime('now') WHERE id = ?`,
+    `UPDATE chapters SET content = ?, word_count = ?, updated_at = datetime('now'),
+       version = COALESCE(version, 0) + 1
+     WHERE id = ?`,
   ).run(content, wordCount, chapterId);
   return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(chapterId));
 }

@@ -451,11 +451,12 @@ export function replaceBookText(bookId, { query, replacement = '', onChapterUpda
   );
   const updateChapterStmt = db.prepare(
     `UPDATE chapters
-        SET content = ?, word_count = ?, updated_at = datetime('now')
+        SET content = ?, word_count = ?, updated_at = datetime('now'),
+            version = COALESCE(version, 0) + 1
       WHERE id = ? AND book_id = ?`,
   );
   const updateChapterTitleStmt = db.prepare(
-    'UPDATE chapters SET title = ? WHERE id = ? AND book_id = ?',
+    'UPDATE chapters SET title = ?, version = COALESCE(version, 0) + 1 WHERE id = ? AND book_id = ?',
   );
   const updateOutlineStmt = db.prepare(
     'UPDATE outlines SET title = ?, summary = ? WHERE id = ? AND book_id = ?',

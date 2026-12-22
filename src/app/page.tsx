@@ -1356,6 +1356,9 @@ export default function BookshelfPage() {
                   <a className="btn btn-ghost" href={`/books/${book.id}`}>
                     进入工作台
                   </a>
+                  <a className="btn btn-ghost" href={`/books/${book.id}/volumes`}>
+                    卷管理
+                  </a>
                   <a
                     className="btn btn-ghost"
                     href={`/api/books/${book.id}/export/json`}

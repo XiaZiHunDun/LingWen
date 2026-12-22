@@ -26,3 +26,33 @@ export declare function groupChaptersByVolume<T extends VolumeStatsChapter>(
 export declare function formatVolumeStat(
   group: { chapterCount?: number | null; wordCount?: number | null } | null | undefined,
 ): string;
+
+export interface VolumeListItem<T extends VolumeStatsChapter = VolumeStatsChapter>
+  extends VolumeGroup<T> {
+  /** 该卷当前没有任何章节（空卷：0 章 · 0 字）。 */
+  empty: boolean;
+}
+
+export interface BuildVolumeListOptions {
+  /** 已声明但可能还没有章节的卷名；没有章节的补成空卷（0 章 · 0 字）。 */
+  declaredVolumes?: readonly unknown[] | null;
+  /** 是否保留「未分卷」分组（默认 true；没有未分卷章节时它是一条 0 章 · 0 字的空卷占位）。 */
+  includeUngrouped?: boolean;
+}
+
+export declare function buildVolumeList<T extends VolumeStatsChapter>(
+  chapters: readonly T[] | null | undefined,
+  options?: BuildVolumeListOptions | null,
+): VolumeListItem<T>[];
+
+export declare function formatVolumeLine(
+  item:
+    | {
+        volume?: string | null;
+        label?: string | null;
+        chapterCount?: number | null;
+        wordCount?: number | null;
+      }
+    | null
+    | undefined,
+): string;

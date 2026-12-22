@@ -60,6 +60,8 @@ interface Chapter {
   summary: string | null;
   /** 章节状态：'final' 定稿 / 'draft' 草稿（后端缺省按草稿展示）。 */
   status?: string | null;
+  /** 乐观锁版本号：每次写入 +1，保存时随请求回传后端做并发校验。 */
+  version?: number | null;
 }
 
 interface BibleItem {
@@ -361,6 +363,8 @@ export default function BookDetailPage() {
   const autoSaveTimer = useRef<number | null>(null);
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve());
   const selectedIdRef = useRef<number | null>(null);
+  /** 当前章节的乐观锁版本号：来自接口返回值，保存时回传，保存成功后写回最新值。 */
+  const chapterVersionRef = useRef<number | null>(null);
   const [autoSave, setAutoSave] = useState<AutoSaveState>({ status: 'idle' });
   // 底部状态栏：保存状态埋点（与现有自动保存 / 手动保存共用同一入口）+ 选区字数。
   const [saveState, setSaveState] = useState<'saved' | 'unsaved' | 'saving' | 'error'>('saved');
@@ -771,6 +775,7 @@ export default function BookDetailPage() {
   useEffect(() => {
     if (selectedChapter === null) {
       syncedChapterIdRef.current = null;
+      chapterVersionRef.current = null;
       savedChapterRef.current = { title: '', content: '', volume: '' };
       setEditTitle('');
       setEditContent('');
@@ -779,6 +784,9 @@ export default function BookDetailPage() {
     }
     if (syncedChapterIdRef.current === selectedChapter.id) return;
     syncedChapterIdRef.current = selectedChapter.id;
+    // 切换章节时同步乐观锁版本号：保存时回传后端，保存成功后写回最新值。
+    chapterVersionRef.current =
+      typeof selectedChapter.version === 'number' ? selectedChapter.version : null;
     savedChapterRef.current = {
       title: selectedChapter.title,
       content: selectedChapter.content ?? '',
@@ -852,12 +860,88 @@ export default function BookDetailPage() {
           setActionError(null);
         }
         try {
-          const res = await fetch(`/api/chapters/${chapterId}`, {
-            method: 'PATCH',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ title, content, volume }),
-          });
+          const sendSave = (version: number | null): Promise<Response> =>
+            fetch(`/api/chapters/${chapterId}`, {
+              method: 'PATCH',
+              headers: { 'Content-Type': 'application/json' },
+              // 乐观锁：带上本地读到的版本号，服务端版本不一致会返回 409 + 当前章节。
+              body: JSON.stringify({ title, content, volume, version }),
+            });
+          // 版本冲突处理：绝不覆盖服务端内容 —— 用响应里的当前章节刷新本地显示与版本号，
+          // 并把冲突提示同时写进全局错误条与自动保存文案。
+          const applyConflict = (data: {
+            error?: unknown;
+            chapter?: Partial<Chapter>;
+          }): void => {
+            const message =
+              typeof data.error === 'string' && data.error.trim() !== ''
+                ? data.error
+                : '章节已被其他页面更新，请刷新后再保存';
+            setSaveState('error');
+            setActionError(message);
+            if (silent) setAutoSave({ status: 'error', message });
+            const current = data.chapter ?? null;
+            if (current === null || selectedIdRef.current !== chapterId) return;
+            const nextTitle = current.title ?? '';
+            const nextContent = current.content ?? '';
+            const nextVolume = current.volume ?? '';
+            chapterVersionRef.current =
+              typeof current.version === 'number' ? current.version : null;
+            savedChapterRef.current = {
+              title: nextTitle,
+              content: nextContent,
+              volume: nextVolume,
+            };
+            setEditTitle(nextTitle);
+            setEditContent(nextContent);
+            setEditVolume(nextVolume);
+            setChapters((prev) =>
+              prev.map((item) =>
+                item.id === chapterId ? ({ ...item, ...current, id: chapterId } as Chapter) : item,
+              ),
+            );
+          };
+          let res = await sendSave(chapterVersionRef.current);
+          if (res.status === 409) {
+            const conflict = (await res.json().catch(() => ({}))) as {
+              error?: unknown;
+              chapter?: Partial<Chapter>;
+            };
+            const current = conflict.chapter ?? null;
+            const baseline = savedChapterRef.current;
+            // 服务端标题/正文/卷与本页基线完全一致 → 版本号只是被本页的元数据写入
+            //（章节上移下移、切状态等）推高：采用新版本静默重试一次，不打扰用户。
+            if (
+              current !== null &&
+              typeof current.version === 'number' &&
+              (current.title ?? '') === baseline.title &&
+              (current.content ?? '') === baseline.content &&
+              (current.volume ?? '') === baseline.volume
+            ) {
+              chapterVersionRef.current = current.version;
+              res = await sendSave(current.version);
+            } else {
+              applyConflict(conflict);
+              return;
+            }
+          }
+          if (res.status === 409) {
+            applyConflict(
+              (await res.json().catch(() => ({}))) as {
+                error?: unknown;
+                chapter?: Partial<Chapter>;
+              },
+            );
+            return;
+          }
           if (!res.ok) throw new Error(await readErrorMessage(res));
+          // 保存成功：把服务端返回的最新版本号写回本地，供下一次保存做乐观锁校验。
+          const savedBody = (await res.json().catch(() => ({}))) as {
+            chapter?: Partial<Chapter>;
+          };
+          if (typeof savedBody.chapter?.version === 'number') {
+            chapterVersionRef.current = savedBody.chapter.version;
+          }
           setSaveState('saved');
           // 手动保存与静默自动保存共用此成功分支，两条路径都要刷新「最后保存」时间。
           setLastSavedAt(formatClockTime(new Date()));
@@ -1622,6 +1706,8 @@ export default function BookDetailPage() {
             const title = target.title;
             const content = target.content ?? '';
             const volume = target.volume ?? '';
+            // 替换是服务端写入，版本号已变：同步到本地，免得下一次保存先白撞一次 409。
+            if (typeof target.version === 'number') chapterVersionRef.current = target.version;
             savedChapterRef.current = { title, content, volume };
             setEditTitle(title);
             setEditContent(content);
@@ -2185,6 +2271,8 @@ export default function BookDetailPage() {
 
       const detail = await getJson<{ chapter: Chapter }>(`/api/chapters/${chapterId}`);
       await refreshChapters();
+      // AI 生成落库后版本号已变：同步本地基线，否则下一次保存会先撞 409。
+      if (typeof detail.chapter.version === 'number') chapterVersionRef.current = detail.chapter.version;
       savedChapterRef.current = {
         title: detail.chapter.title,
         content: detail.chapter.content ?? '',
@@ -2319,6 +2407,8 @@ export default function BookDetailPage() {
       if (selectedIdRef.current !== chapterId) return;
       const savedContent = data.chapter.content ?? nextContent;
       setEditContent(savedContent);
+      // 润色落库后版本号已变：同步本地基线。
+      if (typeof data.chapter.version === 'number') chapterVersionRef.current = data.chapter.version;
       savedChapterRef.current = { title: data.chapter.title, content: savedContent, volume: data.chapter.volume ?? '' };
       setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
       setPolishOutput(savedContent);
@@ -2456,6 +2546,8 @@ export default function BookDetailPage() {
       const nextContent = data.chapter.content ?? '';
       setEditTitle(nextTitle);
       setEditContent(nextContent);
+      // 回滚落库后版本号已变：同步本地基线。
+      if (typeof data.chapter.version === 'number') chapterVersionRef.current = data.chapter.version;
       savedChapterRef.current = { title: nextTitle, content: nextContent, volume: data.chapter.volume ?? '' };
       setAutoSave({ status: 'saved', at: formatClockTime(new Date()) });
       setRevisionPreview(null);

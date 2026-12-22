@@ -84,6 +84,27 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
 
+    // 乐观锁：客户端可带上它读到的 version（chapters.version，每次写入 +1）。
+    // 传了且与库内不一致 → 409 并把当前行回给客户端（由前端展示冲突/覆盖提示）；
+    // 不传（老客户端）或非有限整数 → 不做校验，保持向后兼容。
+    if (Object.prototype.hasOwnProperty.call(body, 'version')) {
+      const rawVersion = body.version;
+      if (typeof rawVersion === 'number' && Number.isFinite(rawVersion)) {
+        const currentVersion = typeof existing.version === 'number' ? existing.version : 0;
+        if (Math.floor(rawVersion) !== currentVersion) {
+          const current = existing as Record<string, unknown>;
+          return NextResponse.json(
+            {
+              error: '章节已被其他页面更新，请刷新后再保存',
+              conflict: true,
+              chapter: { ...current, status: outStatus(current.status) },
+            },
+            { status: 409 },
+          );
+        }
+      }
+    }
+
     // 只挑白名单字段：数值字段走有限数校验，volume 走 trim 归一，其余按字符串归一。
     const patch: {
       title?: string | null;

@@ -166,12 +166,14 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     );
     const updateChapterContent = db.prepare(
       `UPDATE chapters
-          SET content = ?, word_count = ?, updated_at = datetime('now')
+          SET content = ?, word_count = ?, updated_at = datetime('now'),
+              version = COALESCE(version, 0) + 1
         WHERE id = ?`,
     );
     const updateChapterTitle = db.prepare(
       `UPDATE chapters
-          SET title = ?, updated_at = datetime('now')
+          SET title = ?, updated_at = datetime('now'),
+              version = COALESCE(version, 0) + 1
         WHERE id = ?`,
     );
     const updateOutline = db.prepare(
