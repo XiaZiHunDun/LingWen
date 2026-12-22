@@ -2621,6 +2621,26 @@ export default function BookDetailPage() {
   };
 
   /**
+   * 导出当前预览的版本快照为 Markdown：直接用预览全文生成 Blob 下载，
+   * 文件名含章节标题与版本时间（非法字符替换为 '-'）。
+   */
+  const handleExportRevision = (revision: { id: string; createdAt: string; content?: string | null }) => {
+    const titlePart = (selectedChapter?.title ?? '').trim().replace(/[\\/:*?"<>|\s]+/g, '-').replace(/^-+|-+$/g, '');
+    const timePart = revision.createdAt.trim().replace(/[^0-9A-Za-z]+/g, '-').replace(/^-+|-+$/g, '');
+    const filename = `${titlePart === '' ? '未命名章节' : titlePart}-${timePart === '' ? revision.id : timePart}.md`;
+    const blob = new Blob([revision.content ?? ''], { type: 'text/markdown;charset=utf-8' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+    showNotice('已导出该版本 Markdown');
+  };
+
+  /**
    * 删除历史版本：window.confirm 二次确认 → DELETE .../revisions/[revisionId]。
    * 成功后刷新版本列表；若预览的正是被删版本则一并关闭预览与对比。
    */
@@ -4255,6 +4275,15 @@ export default function BookDetailPage() {
                           }}
                         >
                           {revisionCompare ? '退出对比' : '对比当前'}
+                        </button>
+                        <button
+                          type="button"
+                          className="btn"
+                          onClick={() => {
+                            handleExportRevision(revisionPreview);
+                          }}
+                        >
+                          导出该版本
                         </button>
                       </div>
                     </div>
