@@ -3881,7 +3881,10 @@ export default function BookDetailPage() {
                 <span className="muted">字数 {charCount}</span>
                 {/* 版本号：读 selectedChapter.version，缺省按 1。 */}
                 <span className="muted">{`版本 v${selectedChapter.version ?? 1}`}</span>
-                <span className="badge">draft</span>
+                {/* 状态徽标：读 selectedChapter.status，final 显示「定稿」，其余按草稿展示。 */}
+                <span className="badge">
+                  {selectedChapter.status === 'final' ? '定稿' : '草稿'}
+                </span>
                 {autoSaveText !== null ? <span className="muted">{autoSaveText}</span> : null}
               </div>
               {autoSave.status === 'error' ? (
