@@ -27,6 +27,7 @@
 - 版本历史：每章正文快照（手动/生成/恢复/恢复前），最多保留 20 条；可只读预览、为快照添加/修改/清空备注（≤50 字，PATCH `/api/chapters/[id]/revisions/[revisionId]`）、与当前正文或任意另一条历史版本并排 diff（A/B 对比，左右栏按行对齐，超出 2000 行仅对比前 2000 行并提示）、二次确认恢复、删除单条快照（版本历史列表每条旁有「删除」按钮，调用 DELETE `/api/chapters/[id]/revisions/[revisionId]`，成功后就地刷新列表并收起已删除快照的预览/对比；每章至少保留 1 条快照，只剩 1 条时后端拒绝并提示）、导出单条快照为 Markdown（版本预览区「导出该版本」按钮，将快照全文下载为 `<章节标题>-<版本时间>.md`；后端接口 GET `/api/chapters/[id]/revisions/[revisionId]/export` 返回 `text/markdown; charset=utf-8` 的快照正文）。
 - 版本历史筛选：历史版本面板列表上方新增「来源」下拉（全部来源 / 手动保存 / AI 生成 / 版本恢复 / 恢复前备份）与「备注关键词」输入框，并显示「显示 X / Y 条」计数与「清除筛选」按钮；筛选逻辑为纯函数 `filterRevisions(revisions, { query, source })`（`src/lib/revision-filter.js` + 同名 `.d.ts`，无 IO / 无 React 依赖）：`query` trim 后为空/未传则不过滤 note，否则对 `note` 做大小写不敏感包含匹配；`source` 为空、未传或 `'all'`（大小写不敏感）时不过滤来源，其它情况按精确来源匹配（`ALL_REVISION_SOURCES = 'all'`）；两条件叠加、保持原顺序、返回原对象引用；空/非法入参安全（`revisions` 非数组返回 `[]`，`options` 缺省/类型异常按不过滤处理）。筛选为空时区分两种文案：列表本就为空显示「暂无历史版本」，筛选无命中显示「无匹配快照：没有符合当前筛选条件的历史版本（共 N 条）」。筛选为纯展示层过滤，不改数据，也不影响预览 / 对比（A/B 右栏选项仍取全量列表）/ 恢复 / 删除 / 导出等既有交互。
 - 自动保存：编辑停顿 1.5s 静默保存，保存状态机（已保存/未保存/保存中/保存失败），Cmd/Ctrl+S，离开页面前拦截未保存。
+- 章节 Markdown 预览：编辑器排版区新增「视图」分段（编辑 / 预览 / 分栏），预览随 `editContent` 实时更新，复用字号与行距偏好；渲染为纯函数 `renderMarkdownPreview`（`src/lib/markdown-preview.js` + `.d.ts`，无 IO / 无 React）：用户文本先整体 HTML 转义再插入有限标签，支持标题、粗斜体、行内/围栏代码、引用、有序/无序列表、分隔线；拒绝 raw HTML / script 注入；空正文显示占位「（暂无正文）」。不影响自动保存、Cmd/Ctrl+S、乐观锁与阅读模式等既有交互。
 - 并发保护：`chapters.version` 乐观锁，每次写入（正文/标题/卷/状态/排序，以及 AI 生成、润色应用、版本恢复、改名同步、批量替换等落库路径）都 +1；保存时回传客户端持有的版本号，不一致返回 409 + 当前行，前端回读服务端最新内容并提示，避免后保存者静默覆盖前者。带版本保存走 `UPDATE ... WHERE id = ? AND version = ?` 原子条件更新（`updateChapterIfVersion`），并发写入时 changes = 0 返回 409 且不产生多余快照；仅元数据被本页其它操作推高版本时（内容与基线一致）自动采用新版本静默重试一次。
 
 ### 2.2 大纲与设定
@@ -97,9 +98,9 @@
 
 ## 5. 当前验证基线
 
-- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 427/427 通过、0 失败、0 跳过；55 个测试文件）。
+- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 433/433 通过、0 失败、0 跳过；56 个测试文件）。
 - `pnpm typecheck`：通过（`tsc --noEmit`，0 错误）。
-- `pnpm test`：**427/427**（`node --test tests/*.test.mjs`，55 个测试文件；含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
+- `pnpm test`：**433/433**（`node --test tests/*.test.mjs`，56 个测试文件；含编辑器 Markdown 预览 `tests/markdown-preview.test.mjs`（标题/列表/代码块/转义防注入 + 工作台编辑/预览/分栏接入），含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
 - `pnpm build`：通过（45 个 API 路由，7 个页面：4 个静态预渲染 `/`、`/backups`、`/stats`、`/_not-found` + 3 个动态页 `/books/[id]`、`/books/[id]/find-replace`、`/books/[id]/volumes`）。
 - 真实 LLM 烟测：建书 → 设定 → 大纲 → 建章 → 流式生成 → 落库 → 检查 → 导出，链路可用。
 - 浏览器验证（人工 Playwright）：书架、三栏工作台、卷分组、批量操作、版本 diff、390px 响应式均通过；最近一次 AW 为 12/12。
@@ -171,7 +172,7 @@
 5. **卷仍是自由文本**：无独立卷表，无法调整卷顺序、批量重排章节（保持章序）、保存卷简介/卷目标字数；卷统计目前只有章节数 / 总字数 / 定稿章数 / 定稿占比；卷改名匹配已兼容旧卷名首尾空白（`volume-match.js` 规范化后比较，历史脏卷名可一并改名 / 合并 / 清除），但仍不做大小写 / 中间空白 / 别名归并。
 6. **搜索能力偏弱**：LIKE 子串匹配，无分词/相关度/FTS5，上限 50 条；正文很长的作品搜索可能漏结果或排序不理想。
 7. **EPUB 仅最小可用**：无封面 / 卷封面 / 卷扉页；已支持卷级嵌套目录（卷为一级、章嵌套其下，未分卷章节平级，无卷时保持平铺）；ZIP 条目按规范区分（mimetype 为 stored，其余条目 deflate 压缩）；元数据仅限语言 zh-CN + 书籍 author（缺省回落 LingWen）/ summary（有则写入 dc:description），不支持自定义 ISBN / 简介页。
-8. **编辑器是纯 textarea**：无 Markdown 预览、富文本、拼写检查、段落拖拽；10 万字以上单章的输入/滚动性能未做压测。
+8. **编辑器以 textarea 为主**：已支持 Markdown 预览（编辑 / 预览 / 分栏，见上）；仍无富文本、拼写检查、段落拖拽；10 万字以上单章的输入/滚动性能未做压测。
 9. **版本历史能力有限**：只存正文不存标题/卷；每章 20 条，支持为快照添加/修改/清空备注（≤50 字），列表支持按备注关键词（大小写不敏感）与来源筛选（`filterRevisions`，见上「版本历史」）；diff 支持「历史 vs 当前」或任选两版历史做 A/B 并排对比（见上「版本历史」）；仍无跨章节版本检索、无自动清理策略配置。
 10. **统计口径存在盲区**：写作日历依赖保存时的字数净增量；导入历史稿件不会回填过去日期；时区固定本机，跨时区旅行会跳日。
 11. **大纲/设定的批量能力弱**：无「按卷生成大纲」「跨书复制设定/大纲」「设定关系图」；设定去重/合并需手工。

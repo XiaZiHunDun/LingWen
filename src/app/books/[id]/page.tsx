@@ -9,6 +9,7 @@ import { DIFF_LINE_LIMIT, diffLines } from '../../../lib/chapter-revision-diff.j
 import { filterRevisions } from '../../../lib/revision-filter.js';
 import { filterChapters } from '../../../lib/chapter-filter.js';
 import { filterOutlineEntries } from '../../../lib/outline-filter.js';
+import { renderMarkdownPreview } from '../../../lib/markdown-preview.js';
 import {
   CHARACTER_STATUSES,
   characterFormValues,
@@ -351,6 +352,8 @@ export default function BookDetailPage() {
   const [selectedId, setSelectedId] = useState<number | null>(null);
   const [editTitle, setEditTitle] = useState('');
   const [editContent, setEditContent] = useState('');
+  /** 章节正文编辑器：编辑 / 仅预览 / 左右分栏。 */
+  const [editorViewMode, setEditorViewMode] = useState<'edit' | 'preview' | 'split'>('edit');
   const [editVolume, setEditVolume] = useState('');
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -720,6 +723,10 @@ export default function BookDetailPage() {
   // 当前章节始终从完整 chapters 里取：被筛掉时也保留选中态与编辑器内容。
   const selectedChapter = chapters.find((item) => item.id === selectedId) ?? null;
   const charCount = editContent.replace(/\s/g, '').length;
+  const markdownPreviewHtml = useMemo(
+    () => renderMarkdownPreview(editContent),
+    [editContent],
+  );
   const canReview = selectedChapter !== null && editContent.trim() !== '';
   const hasReviewResult = reviewSummary !== null && reviewError === null;
   // 未保存修改：标题或正文与「已保存基线」不一致。
@@ -4086,6 +4093,35 @@ export default function BookDetailPage() {
                 {editorPrefs.focusMode ? '专注模式：开（点击退出）' : '专注模式：关'}
               </button>
             </div>
+            <div className="editor-prefs-row">
+              <span className="editor-prefs-label">视图</span>
+              <div className="segmented" role="group" aria-label="编辑器视图">
+                <button
+                  type="button"
+                  className={editorViewMode === 'edit' ? 'seg-btn active' : 'seg-btn'}
+                  aria-pressed={editorViewMode === 'edit'}
+                  onClick={() => setEditorViewMode('edit')}
+                >
+                  编辑
+                </button>
+                <button
+                  type="button"
+                  className={editorViewMode === 'preview' ? 'seg-btn active' : 'seg-btn'}
+                  aria-pressed={editorViewMode === 'preview'}
+                  onClick={() => setEditorViewMode('preview')}
+                >
+                  预览
+                </button>
+                <button
+                  type="button"
+                  className={editorViewMode === 'split' ? 'seg-btn active' : 'seg-btn'}
+                  aria-pressed={editorViewMode === 'split'}
+                  onClick={() => setEditorViewMode('split')}
+                >
+                  分栏
+                </button>
+              </div>
+            </div>
           </div>
           {selectedChapter === null ? (
             <p className="empty">从左侧选择或新建章节</p>
@@ -4110,23 +4146,46 @@ export default function BookDetailPage() {
                   onChange={(event) => setEditVolume(event.target.value)}
                 />
               </div>
-              <textarea
-                className="textarea editor-textarea"
-                rows={18}
-                style={{ fontSize: `${editorPrefs.fontSize}px`, lineHeight: editorPrefs.lineHeight }}
-                ref={editorTextareaRef}
-                value={editContent}
-                onChange={(event) => {
-                  setEditContent(event.target.value);
-                  setSaveState('unsaved');
-                  // 受控 textarea：onChange 后立刻读一次 selection，避免选区字数滞后。
-                  syncSelectionCount(event.currentTarget);
-                }}
-                onSelect={(event) => syncSelectionCount(event.currentTarget)}
-                onKeyUp={(event) => syncSelectionCount(event.currentTarget)}
-                onMouseUp={(event) => syncSelectionCount(event.currentTarget)}
-                aria-label="章节正文"
-              />
+              <div
+                className={
+                  editorViewMode === 'split' ? 'editor-body editor-body-split' : 'editor-body'
+                }
+              >
+                {editorViewMode !== 'preview' ? (
+                  <textarea
+                    className="textarea editor-textarea"
+                    rows={18}
+                    style={{
+                      fontSize: `${editorPrefs.fontSize}px`,
+                      lineHeight: editorPrefs.lineHeight,
+                    }}
+                    ref={editorTextareaRef}
+                    value={editContent}
+                    onChange={(event) => {
+                      setEditContent(event.target.value);
+                      setSaveState('unsaved');
+                      // 受控 textarea：onChange 后立刻读一次 selection，避免选区字数滞后。
+                      syncSelectionCount(event.currentTarget);
+                    }}
+                    onSelect={(event) => syncSelectionCount(event.currentTarget)}
+                    onKeyUp={(event) => syncSelectionCount(event.currentTarget)}
+                    onMouseUp={(event) => syncSelectionCount(event.currentTarget)}
+                    aria-label="章节正文"
+                  />
+                ) : null}
+                {editorViewMode !== 'edit' ? (
+                  <div
+                    className="markdown-preview-pane"
+                    style={{
+                      fontSize: `${editorPrefs.fontSize}px`,
+                      lineHeight: editorPrefs.lineHeight,
+                    }}
+                    // 预览 HTML 由 renderMarkdownPreview 先转义用户文本再插入有限标签。
+                    dangerouslySetInnerHTML={{ __html: markdownPreviewHtml }}
+                    aria-label="Markdown 预览"
+                  />
+                ) : null}
+              </div>
               <div className="toolbar">
                 <span className="muted">字数 {charCount}</span>
                 {/* 版本号：读 selectedChapter.version，缺省按 1。 */}
