@@ -7,6 +7,7 @@ import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-fil
 import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
 import { DIFF_LINE_LIMIT, diffLines } from '../../../lib/chapter-revision-diff.js';
 import { filterRevisions } from '../../../lib/revision-filter.js';
+import { filterChapters } from '../../../lib/chapter-filter.js';
 import {
   CHARACTER_STATUSES,
   characterFormValues,
@@ -690,11 +691,15 @@ export default function BookDetailPage() {
   // 阅读模式：全屏只读覆盖层开关（纯前端状态，不写库、不改动编辑态）。
   const [readerOpen, setReaderOpen] = useState(false);
 
-  // 章节状态筛选：只看未定稿（status !== 'final'）的章节。
+  // 章节目录筛选：只看未定稿（status !== 'final'）+ 按标题 / 卷名关键词，两者同时生效。
   const [onlyUnfinished, setOnlyUnfinished] = useState(false);
-  const visibleChapters = onlyUnfinished
-    ? chapters.filter((item) => item.status !== 'final')
-    : chapters;
+  const [chapterQuery, setChapterQuery] = useState('');
+  const visibleChapters = useMemo(
+    () => filterChapters(chapters, { query: chapterQuery, onlyDraft: onlyUnfinished }),
+    [chapters, chapterQuery, onlyUnfinished],
+  );
+  // 是否有生效中的目录筛选：决定空结果时提示「无匹配章节」还是回退兜底。
+  const chapterFilterActive = onlyUnfinished || chapterQuery.trim() !== '';
   // 章节目录的卷分组：有卷按「卷名首次出现」顺序，未分卷（空串 / 纯空白 / null）恒排最后。
   // 纯展示层排序，不写库、不改 chapters 本身顺序（上移/下移仍按 visibleChapters 的全局下标）。
   const visibleVolumeGroups = useMemo(
@@ -3699,8 +3704,65 @@ export default function BookDetailPage() {
               只看未定稿
             </button>
           </div>
+          {chapters.length === 0 ? null : (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 8,
+                alignItems: 'center',
+                minWidth: 0,
+                maxWidth: '100%',
+              }}
+            >
+              <input
+                className="input"
+                type="search"
+                aria-label="筛选章节标题或卷名"
+                placeholder="搜索章节标题 / 卷名"
+                value={chapterQuery}
+                onChange={(e) => setChapterQuery(e.target.value)}
+                style={{ flex: '1 1 140px', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
+              />
+              <span className="muted" style={{ fontSize: 13 }}>
+                {`显示 ${visibleChapters.length} / ${chapters.length} 章`}
+              </span>
+              <button
+                type="button"
+                className="btn btn-ghost"
+                onClick={() => {
+                  setChapterQuery('');
+                  setOnlyUnfinished(false);
+                }}
+                disabled={!chapterFilterActive}
+                title="清空关键词并取消只看未定稿"
+              >
+                清除筛选
+              </button>
+            </div>
+          )}
           {chapters.length === 0 ? (
             <p className="empty">还没有章节</p>
+          ) : visibleChapters.length === 0 ? (
+            <div className="stack">
+              <p className="empty">
+                {onlyUnfinished && chapterQuery.trim() !== ''
+                  ? `无匹配章节：没有找到标题 / 卷名含「${chapterQuery.trim()}」且未定稿的章节（共 ${chapters.length} 章）`
+                  : onlyUnfinished
+                    ? `无匹配章节：所有章节均已定稿（共 ${chapters.length} 章）`
+                    : `无匹配章节：没有找到标题 / 卷名含「${chapterQuery.trim()}」的章节（共 ${chapters.length} 章）`}
+              </p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setChapterQuery('');
+                  setOnlyUnfinished(false);
+                }}
+              >
+                清除筛选
+              </button>
+            </div>
           ) : (
             <ul className="list-clean stack">
               {visibleVolumeGroups.map((group) => (
