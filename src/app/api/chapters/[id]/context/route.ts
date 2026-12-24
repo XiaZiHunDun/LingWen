@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
-import { initDb } from '@/lib/db.js';
+import { getDb, initDb } from '@/lib/db.js';
 import { getBook, getChapter, listBible, listChapters, listOutlines } from '@/lib/repo.js';
+import { loadFtsRecallForChapterContext } from '@/lib/search-fts-recall.js';
 import { resolveContextCharLimit } from '@/lib/chapter-context-budget.js';
 import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
 
@@ -54,6 +55,17 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const pinChapterIds = normalizeIdList(url.searchParams.get('pinChapter'));
     const excludeChapterIds = normalizeIdList(url.searchParams.get('excludeChapter'));
 
+    const ftsLoaded =
+      bookId === null
+        ? { ftsQuery: null, hits: [] }
+        : loadFtsRecallForChapterContext(getDb(), {
+            bookId,
+            currentChapter: chapter,
+            outlines,
+            chapters,
+            instruction,
+          });
+
     const context = selectChapterContext({
       book,
       bible,
@@ -70,6 +82,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       pinChapterIds,
       excludeChapterIds,
       limitChars: resolveContextCharLimit(process.env.LINGWEN_CONTEXT_CHAR_LIMIT),
+      ftsRecall: ftsLoaded.hits,
+      ftsQuery: ftsLoaded.ftsQuery,
     });
 
     return NextResponse.json({

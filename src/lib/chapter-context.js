@@ -16,6 +16,13 @@ import {
   estimatePromptTokens,
   resolveContextCharLimit,
 } from './chapter-context-budget.js';
+import {
+  boostBibleRankFromFts,
+  buildFtsRecallBlock,
+  FTS_RECALL_SNIPPET_CHARS,
+  mergeFtsChapterPins,
+  normalizeFtsRecallHits,
+} from './chapter-context-fts.js';
 
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
@@ -40,7 +47,7 @@ export const INSTRUCTION_CHARS = 800;
  * 可手动排除的上下文块 key（固定集合，顺序即前端勾选框顺序）。
  * title / task / target / instruction 永远不可排除：传了也忽略。
  */
-export const EXCLUDABLE_BLOCK_KEYS = ['book', 'bible', 'previous', 'outline', 'existing'];
+export const EXCLUDABLE_BLOCK_KEYS = ['book', 'bible', 'previous', 'outline', 'fts', 'existing'];
 
 /** 截断标记。 */
 const ELLIPSIS = '…';
@@ -230,6 +237,7 @@ function resolveLimits(raw) {
     outlineSummaryChars: toPositiveInt(source.outlineSummaryChars, OUTLINE_SUMMARY_CHARS),
     existingTailChars: toPositiveInt(source.existingTailChars, EXISTING_TAIL_CHARS),
     instructionChars: toPositiveInt(source.instructionChars, INSTRUCTION_CHARS),
+    ftsRecallSnippetChars: toPositiveInt(source.ftsRecallSnippetChars, FTS_RECALL_SNIPPET_CHARS),
   };
 }
 
@@ -439,7 +447,23 @@ function resolvePreviousAndEarlier(before, limits, pinChapterIds, excludeChapter
  * 定位本章对应的大纲（唯一查找实现，大纲块与设定相关性评分共用，不写第二份）：
  * 先按 currentChapter.outlineId 精确匹配；没有 outlineId 时回落「章节 seq → 大纲 order / seq」。
  */
-function findOutlineForChapter(outlines, current) {
+/**
+ * 当前章的紧邻上一章（无则 null）。
+ *
+ * @param {object[]} chapters
+ * @param {object | null} current
+ */
+export function resolvePreviousChapterForContext(chapters, current) {
+  const list = Array.isArray(chapters) ? chapters : [];
+  const sorted = list.slice().sort((a, b) => {
+    const bySeq = seqOf(a) - seqOf(b);
+    return bySeq !== 0 ? bySeq : idOf(a) - idOf(b);
+  });
+  const before = chaptersBefore(sorted, current);
+  return before.length > 0 ? before[before.length - 1] : null;
+}
+
+export function findOutlineForChapter(outlines, current) {
   if (current === null || current === undefined) return null;
   const outlineId = toNumber(current?.outlineId);
   if (outlineId !== null) {
@@ -474,7 +498,7 @@ function buildOutlineBlock(outlines, current, limits) {
  * 设定相关性评分用的文本：本章标题 + 本章大纲（标题/摘要）+ 上一章标题与摘要 + 额外要求。
  * 只在评分内部使用，不进入 prompt。
  */
-function buildRelevanceText(current, outline, previousChapter, instruction) {
+export function buildContextRelevanceText(current, outline, previousChapter, instruction) {
   const parts = [];
   if (current !== null) parts.push(chapterLabel(current));
   if (outline !== null) {
@@ -516,6 +540,8 @@ function taskText(mode) {
  *   excludeChapterIds?: number[],
  *   limitChars?: number,
  *   limits?: object,
+ *   ftsRecall?: object[],
+ *   ftsQuery?: string | null,
  * }} [input]
  * @returns {{
  *   blocks: Array<{ key: string, label: string, content: string, chars: number }>,
@@ -551,6 +577,8 @@ export function selectChapterContext(input = {}) {
   const pinChapterSet = new Set(pinChapterIds);
   const excludeChapterSet = new Set(excludeChapterIds);
   const limitChars = resolveContextCharLimit(source.limitChars);
+  const ftsHits = normalizeFtsRecallHits(source.ftsRecall);
+  const ftsQuery = typeof source.ftsQuery === 'string' ? source.ftsQuery.trim() : '';
 
   // 复制后排序，绝不动入参。
   const sorted = chapters.slice().sort((a, b) => {
@@ -558,10 +586,20 @@ export function selectChapterContext(input = {}) {
     return bySeq !== 0 ? bySeq : idOf(a) - idOf(b);
   });
   const before = chaptersBefore(sorted, current);
+  const beforeIdSet = new Set(before.map((chapter) => idOf(chapter)));
+  const currentChapterId = current === null ? null : idOf(current);
+  const effectivePinChapterIds = mergeFtsChapterPins(
+    pinChapterIds,
+    ftsHits,
+    beforeIdSet,
+    currentChapterId,
+    excludeChapterSet,
+  );
+  const ftsBoostedChapterIds = effectivePinChapterIds.filter((id) => !pinChapterSet.has(id));
   const resolved = resolvePreviousAndEarlier(
     before,
     limits,
-    pinChapterIds,
+    effectivePinChapterIds,
     excludeChapterIds,
   );
   const previousChapter = resolved.previousChapter;
@@ -578,8 +616,16 @@ export function selectChapterContext(input = {}) {
 
   // 设定相关性排序后截断：命中的设定前移，未命中保持原有顺序（稳定排序）。
   const currentOutline = findOutlineForChapter(outlines, current);
-  const relevanceText = buildRelevanceText(current, currentOutline, previousChapter, instruction);
-  const rankedBible = rankBibleItems(bible, relevanceText);
+  const relevanceText = buildContextRelevanceText(
+    current,
+    currentOutline,
+    previousChapter,
+    instruction,
+  );
+  const ftsBibleHitIds = new Set(
+    ftsHits.filter((hit) => hit.entityType === 'bible').map((hit) => hit.entityId),
+  );
+  const rankedBible = boostBibleRankFromFts(rankBibleItems(bible, relevanceText), ftsHits);
   const selectedBible = applyBibleSelection(
     rankedBible,
     pinBibleIds,
@@ -611,6 +657,7 @@ export function selectChapterContext(input = {}) {
       pinned,
       included,
       mentioned: included && (scored?.score ?? 0) > 0,
+      ftsRecall: ftsBibleHitIds.has(itemId),
       chars: included ? bibleCharById.get(itemId) ?? 0 : 0,
     };
   });
@@ -628,6 +675,7 @@ export function selectChapterContext(input = {}) {
     const title = chapterLabel(chapter);
     const excluded = excludeChapterSet.has(chapterId);
     const pinned = pinChapterSet.has(chapterId);
+    const ftsRecall = ftsBoostedChapterIds.includes(chapterId);
     const isPrevious = previousChapter !== null && idOf(previousChapter) === chapterId;
     const inEarlier = earlier.some((item) => idOf(item) === chapterId);
     const included = !excluded && (isPrevious || inEarlier);
@@ -645,16 +693,28 @@ export function selectChapterContext(input = {}) {
       role,
       excluded,
       pinned,
+      ftsRecall,
       included,
       chars,
     };
   });
+
+  const snippetNeedle = relevanceText.replace(/\s+/g, ' ').trim().slice(0, 24);
+  const ftsRecallBuilt = buildFtsRecallBlock(ftsHits, snippetNeedle, limits);
+  stats.ftsRecall = {
+    query: ftsQuery === '' ? null : ftsQuery,
+    hitCount: ftsHits.length,
+    blockLines: ftsRecallBuilt.lines,
+    boostedChapterIds: ftsBoostedChapterIds,
+    boostedBibleIds: [...ftsBibleHitIds],
+  };
 
   const candidates = [
     buildBookBlock(book, limits),
     bibleResult.block,
     previousBlock,
     buildOutlineBlock(outlines, current, limits),
+    ftsRecallBuilt.block,
     makeBlock('title', '本章标题', current === null ? '（未命名章节）' : chapterLabel(current)),
     makeBlock(
       'existing',

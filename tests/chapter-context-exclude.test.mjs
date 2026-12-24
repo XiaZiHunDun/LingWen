@@ -34,7 +34,14 @@ function fixture() {
 const ALL_KEYS = ['book', 'bible', 'previous', 'outline', 'title', 'existing', 'target', 'task', 'instruction'];
 
 test('normalizeExcludeKeys：固定可排除 key 集合为 5 项', () => {
-  assert.deepEqual([...EXCLUDABLE_BLOCK_KEYS], ['book', 'bible', 'previous', 'outline', 'existing']);
+  assert.deepEqual([...EXCLUDABLE_BLOCK_KEYS], [
+    'book',
+    'bible',
+    'previous',
+    'outline',
+    'fts',
+    'existing',
+  ]);
 });
 
 test('normalizeExcludeKeys：数组去重并保留首见顺序', () => {

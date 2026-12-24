@@ -555,6 +555,7 @@ export default function BookDetailPage() {
     blocks: Array<{ key: string; label: string; chars: number }>;
     promptText: string;
     bibleStats: { bibleTotal: number; bibleIncluded: number; bibleMentioned: number };
+    ftsStats: { hitCount: number; blockLines: number; query: string | null };
     bibleItems: Array<{
       id: number;
       title: string;
@@ -562,6 +563,7 @@ export default function BookDetailPage() {
       pinned: boolean;
       included: boolean;
       mentioned: boolean;
+      ftsRecall: boolean;
       chars: number;
     }>;
     chapterItems: Array<{
@@ -570,6 +572,7 @@ export default function BookDetailPage() {
       role: string;
       excluded: boolean;
       pinned: boolean;
+      ftsRecall: boolean;
       included: boolean;
       chars: number;
     }>;
@@ -590,6 +593,7 @@ export default function BookDetailPage() {
     { key: 'bible', label: '设定集' },
     { key: 'previous', label: '前情提要' },
     { key: 'outline', label: '本章大纲' },
+    { key: 'fts', label: '检索召回' },
     { key: 'existing', label: '衔接正文' },
   ];
   const [contextExclude, setContextExclude] = useState<string[]>([]);
@@ -665,6 +669,11 @@ export default function BookDetailPage() {
             bibleTotal?: number;
             bibleIncluded?: number;
             bibleMentioned?: number;
+            ftsRecall?: {
+              hitCount?: number;
+              blockLines?: number;
+              query?: string | null;
+            };
             bibleItems?: Array<{
               id?: number;
               title?: string;
@@ -672,6 +681,7 @@ export default function BookDetailPage() {
               pinned?: boolean;
               included?: boolean;
               mentioned?: boolean;
+              ftsRecall?: boolean;
               chars?: number;
             }>;
             chapterItems?: Array<{
@@ -680,6 +690,7 @@ export default function BookDetailPage() {
               role?: string;
               excluded?: boolean;
               pinned?: boolean;
+              ftsRecall?: boolean;
               included?: boolean;
               chars?: number;
             }>;
@@ -699,6 +710,7 @@ export default function BookDetailPage() {
             pinned: boolean;
             included: boolean;
             mentioned: boolean;
+            ftsRecall: boolean;
             chars: number;
           }> = [];
           for (const row of data.stats.bibleItems) {
@@ -712,6 +724,7 @@ export default function BookDetailPage() {
               pinned: bool(row.pinned),
               included: bool(row.included),
               mentioned: bool(row.mentioned),
+              ftsRecall: bool(row.ftsRecall),
               chars: num(row.chars),
             });
           }
@@ -725,6 +738,7 @@ export default function BookDetailPage() {
             role: string;
             excluded: boolean;
             pinned: boolean;
+            ftsRecall: boolean;
             included: boolean;
             chars: number;
           }> = [];
@@ -738,11 +752,23 @@ export default function BookDetailPage() {
               role: typeof row.role === 'string' ? row.role : 'omitted',
               excluded: bool(row.excluded),
               pinned: bool(row.pinned),
+              ftsRecall: bool(row.ftsRecall),
               included: bool(row.included),
               chars: num(row.chars),
             });
           }
           return out;
+        };
+        const mapFtsStats = () => {
+          const raw = data.stats?.ftsRecall;
+          if (raw === null || typeof raw !== 'object') {
+            return { hitCount: 0, blockLines: 0, query: null };
+          }
+          return {
+            hitCount: num(raw.hitCount),
+            blockLines: num(raw.blockLines),
+            query: typeof raw.query === 'string' ? raw.query : null,
+          };
         };
         const mapBudget = () => {
           const raw = data.budget;
@@ -787,6 +813,7 @@ export default function BookDetailPage() {
             bibleIncluded: num(data.stats?.bibleIncluded),
             bibleMentioned: num(data.stats?.bibleMentioned),
           },
+          ftsStats: mapFtsStats(),
           bibleItems: mapBibleItems(),
           chapterItems: mapChapterItems(),
           budget: mapBudget(),
@@ -4996,6 +5023,14 @@ export default function BookDetailPage() {
                             {`设定 ${contextPreview.bibleStats.bibleIncluded}/${contextPreview.bibleStats.bibleTotal} 条 · 其中 ${contextPreview.bibleStats.bibleMentioned} 条与本章相关`}
                           </p>
                         ) : null}
+                        {contextPreview.ftsStats.hitCount > 0 ? (
+                          <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
+                            {`FTS 召回 ${contextPreview.ftsStats.hitCount} 条 · 注入块 ${contextPreview.ftsStats.blockLines} 行`}
+                            {contextPreview.ftsStats.query !== null
+                              ? ` · 查询 ${contextPreview.ftsStats.query.length > 48 ? `${contextPreview.ftsStats.query.slice(0, 48)}…` : contextPreview.ftsStats.query}`
+                              : ''}
+                          </p>
+                        ) : null}
                         {contextPreview.bibleItems.length > 0 ? (
                           <div className="context-item-list" style={{ marginBottom: 8, fontSize: 12 }}>
                             <p className="muted" style={{ margin: '0 0 4px' }}>
@@ -5023,6 +5058,7 @@ export default function BookDetailPage() {
                                     {item.title}
                                     {item.pinned ? ' · 置顶' : ''}
                                     {item.excluded ? ' · 已排除' : ''}
+                                    {item.ftsRecall ? ' · FTS' : ''}
                                     {item.included && item.mentioned ? ' · 相关' : ''}
                                     {item.included && item.chars > 0 ? ` · ${item.chars} 字` : ''}
                                   </span>
@@ -5079,6 +5115,7 @@ export default function BookDetailPage() {
                                         : ' · 未注入'}
                                     {item.pinned ? ' · 置顶' : ''}
                                     {item.excluded ? ' · 已排除' : ''}
+                                    {item.ftsRecall ? ' · FTS 拉回' : ''}
                                     {item.included && item.chars > 0 ? ` · ${item.chars} 字` : ''}
                                   </span>
                                   <button

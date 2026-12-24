@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server';
-import { initDb } from '@/lib/db.js';
+import { getDb, initDb } from '@/lib/db.js';
+import { loadFtsRecallForChapterContext } from '@/lib/search-fts-recall.js';
 import {
   createChapterRevision,
   getBook,
@@ -107,6 +108,17 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       '6. 用自然段分隔，段与段之间空一行。',
     ].join('\n');
 
+    const ftsLoaded =
+      bookId === null
+        ? { ftsQuery: null, hits: [] }
+        : loadFtsRecallForChapterContext(getDb(), {
+            bookId,
+            currentChapter: chapter,
+            outlines,
+            chapters,
+            instruction,
+          });
+
     const context = selectChapterContext({
       book,
       bible,
@@ -124,6 +136,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       pinChapterIds: normalizeIdList(body.pinChapter),
       excludeChapterIds: normalizeIdList(body.excludeChapter),
       limitChars: resolveContextCharLimit(process.env.LINGWEN_CONTEXT_CHAR_LIMIT),
+      ftsRecall: ftsLoaded.hits,
+      ftsQuery: ftsLoaded.ftsQuery,
     });
     const userPrompt = context.promptText;
 
