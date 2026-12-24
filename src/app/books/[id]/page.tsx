@@ -2922,7 +2922,7 @@ export default function BookDetailPage() {
         disabled: noChapter,
         run: () => {
           if (selectedChapter === null) return;
-          window.open(`/api/chapters/${selectedChapter.id}/export?format=md`, '_blank', 'noopener');
+          window.location.href = `/api/chapters/${selectedChapter.id}/export?format=md`;
         },
       },
       {
@@ -4038,14 +4038,17 @@ export default function BookDetailPage() {
                 >
                   {saving ? '保存中…' : '保存'}
                 </button>
-                {/* 仅选中章节时渲染（处于 selectedChapter !== null 分支内）。 */}
-                <a
+                {/* 导出本章：仅选中章节时渲染（处于 selectedChapter !== null 分支内），点击直接下载 `# <章节标题>` 开头的 Markdown。 */}
+                <button
+                  type="button"
                   className="btn btn-ghost"
-                  href={`/api/chapters/${selectedChapter.id}/export?format=md`}
-                  download
+                  title="导出当前章节为 Markdown 文件（<章节标题>.md）"
+                  onClick={() => {
+                    window.location.href = `/api/chapters/${selectedChapter.id}/export?format=md`;
+                  }}
                 >
-                  导出本章 MD
-                </a>
+                  导出本章
+                </button>
                 {/* 阅读模式：全屏只读预览当前编辑器正文（含未保存改动）。 */}
                 <button type="button" className="btn btn-ghost" onClick={handleOpenReader}>
                   阅读模式

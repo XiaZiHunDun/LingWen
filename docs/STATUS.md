@@ -48,6 +48,13 @@
 - 全文查找替换（作品级，支持范围与预览）。
 - 导入：Markdown（含预览拆分）、JSON 快照。
 - 导出：单章 MD；整书 MD / TXT / DOCX / EPUB / JSON；可选大纲与设定集附录；按卷插入卷标题。
+- 单章导出为 Markdown 文件：编辑器操作栏的「导出本章」按钮（仅选中章节时显示；命令面板同源条目「导出本章」，keywords 含「导出 / 章节 / 下载 / export / chapter / markdown」）点击后直接下载 `/api/chapters/[id]/export?format=md`，把当前章节存成 `<章节标题>.md`。
+  - 纯函数：`src/lib/chapter-export.js`（+ 同名 `.d.ts`，无 IO / 无数据库 / 无 React 依赖）导出 `buildChapterExport(chapter, format)` → `{ body, contentType, filename, asciiFilename }`、`chapterExportFilename`、`chapterFilenamePart`、`CHAPTER_EXPORT_FORMATS`（`['md', 'txt']`）、`CHAPTER_FILENAME_FALLBACK`（`'未命名章节'`）。
+  - 正文排版：`md` 首行 `# <章节标题>`，有卷名时空一行接 `> 卷：卷名`，再空一行接正文，contentType 为 `text/markdown; charset=utf-8`；`txt` 首行纯标题、卷信息写作 `卷：卷名`，contentType 为 `text/plain; charset=utf-8`；`format` 只认 `'txt'`，缺省 / 非法 / 大小写不符一律按 `md`（与整书导出同口径）；正文以单个换行结尾，正文里的 CRLF 归一为 LF、内容不做 Markdown 转义。
+  - 边界处理：标题为空 / 纯空白时标题行兜底「未命名」；正文缺失 / 空串 / 纯空白时只输出标题（与卷信息）行、不报错；卷名走 `volume-match.js` 的 `toVolumeValue` 同口径规范化（缺失 / 非字符串 / 纯空白 = 未分卷，不输出卷信息行；首尾不可见空白剥掉、中间内容原样）；非法入参（`undefined` / `null` / 非对象）不抛错，按空章节兜底。
+  - 文件名：`chapterFilenamePart` 把路径分隔符、Windows 保留字符、控制字符与空白连续合并为 `-` 并去掉首尾 `-` / `.`，清洗后为空兜底「未命名章节」；响应头同时给纯 ASCII 兜底名（如 `chapter.md`，写入 `filename="..."`）与 RFC 5987 编码的 `filename*=UTF-8''<encodeURIComponent(文件名)>`。
+  - 接口：`GET /api/chapters/[id]/export?format=md|txt`（`src/app/api/chapters/[id]/export/route.ts`）200 返回导出正文并带 `Content-Type` + `Content-Disposition: attachment; ...`；章节 id 非整数 → 400 JSON、章节不存在 → 404 JSON、其它异常 → 500 JSON（不带附件响应头）。
+  - 测试：`tests/chapter-export.test.mjs`（纯函数：md/txt 排版、有/无卷名与卷名空白处理、`format` 非法回落 md、标题兜底、空正文、非法入参、CRLF 归一、文件名清洗与兜底、`filename` 编码 / `asciiFilename`）与 `tests/chapter-export-api.test.mjs`（子进程直接调用路由函数：200 正文与响应头、无卷章节、显式 `txt`、非法 `format` 回落、400 / 404，并校验章节页含「导出本章」按钮且指向 `/api/chapters/${selectedChapter.id}/export?format=md`）。
 
 ### 2.5 自动备份
 
@@ -70,22 +77,26 @@
 
 迁移方式：`CREATE TABLE IF NOT EXISTS` + `PRAGMA table_info` 探测后 `ALTER TABLE ADD COLUMN`，老库原地升级，不删数据。
 
-## 4. API 一览（36 个路由）
+## 4. API 一览（44 个路由）
 
 - 书籍：`/api/books`、`/api/books/[id]`、`/api/books/[id]/duplicate`、`/api/books/[id]/stats`、`/api/books/[id]/check`、`/api/books/[id]/assist`
 - 章节：`/api/books/[id]/chapters`、`/api/books/[id]/chapters/batch`、`/api/books/[id]/chapters/generate-batch`、`/api/chapters/[id]`、`/api/chapters/[id]/generate|polish|review|summary|context|extract-bible|export|revisions*`
+  - 单章导出：`/api/chapters/[id]/export`（GET 导出单章 Markdown，`format=md|txt`，缺省 / 非法按 `md`）
   - 版本快照：`/api/chapters/[id]/revisions`、`/api/chapters/[id]/revisions/[revisionId]`（GET 读全文 / PATCH 改备注 / DELETE 删除单条）、`/api/chapters/[id]/revisions/[revisionId]/restore`、`/api/chapters/[id]/revisions/[revisionId]/export`（GET 导出该版本 Markdown）
 - 大纲/设定：`/api/books/[id]/outline`、`/api/books/[id]/bible`、`/api/bible/[id]`
 - 卷：`/api/books/[id]/volumes`（整卷改名/合并/清除；`from` / `to` 自动 trim，兼容库里带首尾空格的卷名，`to` 空 / null = 清除卷）
+- 人物/关系/时间线：`/api/books/[id]/characters`、`/api/characters/[id]`、`/api/books/[id]/character-relations`、`/api/character-relations/[id]`、`/api/books/[id]/timeline-events`、`/api/timeline-events/[id]`
+- 备份：`/api/backups`（GET 列出备份 / POST 立即备份）
 - 导入导出：`/api/books/[id]/export`、`/api/books/[id]/export/json`、`/api/books/import/json`、`/api/books/import/markdown*`
 - 检索/替换：`/api/search`、`/api/books/[id]/find-replace`
 - 统计：`/api/stats`、`/api/stats/daily`、`/api/stats/month`、`/api/stats/export`、`/api/settings/daily-goal`
 
 ## 5. 当前验证基线
 
-- `pnpm typecheck`：通过（`tsc --noEmit`）。
-- `pnpm test`：**385/385**（`node --test tests/*.test.mjs`，51 个测试文件；含 PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`）。
-- `pnpm build`：通过（14 个静态页，36 个 API 路由）。
+- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 393/393 通过、0 失败、0 跳过；52 个测试文件）。
+- `pnpm typecheck`：通过（`tsc --noEmit`，0 错误）。
+- `pnpm test`：**393/393**（`node --test tests/*.test.mjs`，52 个测试文件；含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`）。
+- `pnpm build`：通过（44 个 API 路由，7 个页面：4 个静态预渲染 `/`、`/backups`、`/stats`、`/_not-found` + 3 个动态页 `/books/[id]`、`/books/[id]/find-replace`、`/books/[id]/volumes`）。
 - 真实 LLM 烟测：建书 → 设定 → 大纲 → 建章 → 流式生成 → 落库 → 检查 → 导出，链路可用。
 - 浏览器验证（人工 Playwright）：书架、三栏工作台、卷分组、批量操作、版本 diff、390px 响应式均通过；最近一次 AW 为 12/12。
 - 数据基线：示例库保持 2 本书（book1/book2），临时验证书均按「建 → 验 → 删」清理。
