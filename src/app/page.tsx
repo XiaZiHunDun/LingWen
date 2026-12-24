@@ -3,12 +3,14 @@
 import {
   useCallback,
   useEffect,
+  useMemo,
   useRef,
   useState,
   type ChangeEvent,
   type FormEvent,
 } from 'react';
 import { useRouter } from 'next/navigation';
+import { filterBooks } from '../lib/book-filter.js';
 
 /** 全局搜索结果条目（与 /api/search 返回结构一致）。 */
 type SearchType = 'chapter' | 'outline' | 'bible';
@@ -464,6 +466,12 @@ export default function BookshelfPage() {
 
   // 书架排序：默认「最近编辑」，挂载后读取 localStorage 里的偏好。
   const [sort, setSort] = useState<BookSortKey>('updated');
+
+  // 书架本地搜索：按书名 / 作者 / 简介筛选（纯展示层过滤，不改数据、不落库）。
+  const [shelfQuery, setShelfQuery] = useState('');
+  const filteredBooks = useMemo(() => filterBooks(books, shelfQuery), [books, shelfQuery]);
+  // 是否处于筛选态：用于区分「书架为空」与「无匹配书籍」并显示「清除筛选」。
+  const shelfFilterActive = shelfQuery.trim() !== '';
 
   const handleSortChange = useCallback((next: BookSortKey): void => {
     setSort(next);
@@ -1293,13 +1301,58 @@ export default function BookshelfPage() {
           <p className="form-error">{error}</p>
         ) : null}
 
+        {/* 搜索条：按书名 / 作者 / 简介本地筛选（不影响新建/导入/进入工作台/卷管理/删除）。 */}
+        <div
+          style={{
+            display: 'flex',
+            flexWrap: 'wrap',
+            gap: 8,
+            alignItems: 'center',
+            minWidth: 0,
+            maxWidth: '100%',
+            marginBottom: 8,
+          }}
+        >
+          <input
+            id="shelf-search"
+            className="input"
+            type="search"
+            aria-label="按书名、作者或简介筛选书籍"
+            placeholder="搜索书名 / 作者 / 简介"
+            value={shelfQuery}
+            onChange={(e) => setShelfQuery(e.target.value)}
+            style={{
+              flex: '1 1 200px',
+              minWidth: 0,
+              maxWidth: '100%',
+              boxSizing: 'border-box',
+            }}
+          />
+          <span className="muted" style={{ fontSize: 13 }}>
+            {`显示 ${filteredBooks.length} / ${books.length} 本`}
+          </span>
+          {shelfFilterActive ? (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={() => setShelfQuery('')}
+            >
+              清除筛选
+            </button>
+          ) : null}
+        </div>
+
         {loading ? (
           <p className="muted">加载中…</p>
         ) : books.length === 0 ? (
           <p className="empty">还没有作品，先新建一本吧</p>
+        ) : filteredBooks.length === 0 ? (
+          <p className="muted">
+            无匹配书籍：没有找到符合「{shelfQuery.trim()}」的作品（共 {books.length} 本）
+          </p>
         ) : (
           <div className="book-grid">
-            {books.map((book) => (
+            {filteredBooks.map((book) => (
               <article className="book-card" key={book.id}>
                 <div className="toolbar">
                   <h3>{book.title}</h3>
