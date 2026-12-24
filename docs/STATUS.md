@@ -103,9 +103,9 @@
 
 ## 5. 当前验证基线
 
-- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 463/463 通过、0 失败、0 跳过；65 个测试文件）。
+- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 465/465 通过、0 失败、0 跳过；65 个测试文件）。
 - `pnpm typecheck`：通过（`tsc --noEmit`，0 错误）。
-- `pnpm test`：**463/463**（`node --test tests/*.test.mjs`，65 个测试文件；含滚动摘要 API `tests/rollup-api.test.mjs`、滚动摘要 `tests/book-rollup.test.mjs`，上下文超预算裁块 `tests/chapter-context-trim.test.mjs`，上下文 FTS 召回 `tests/chapter-context-fts.test.mjs` + `tests/search-fts-recall.test.mjs`，上下文预算 `tests/chapter-context-budget.test.mjs`、上下文置顶/排除 `tests/chapter-context-pin-exclude.test.mjs`，全局搜索 FTS5 `tests/search-fts.test.mjs` + `tests/search-api.test.mjs`（MATCH 命中、`limit`、空查询），编辑器 Markdown 预览 `tests/markdown-preview.test.mjs`（标题/列表/代码块/转义防注入 + 工作台编辑/预览/分栏接入），含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
+- `pnpm test`：**465/465**（`node --test tests/*.test.mjs`，65 个测试文件；含滚动摘要 API `tests/rollup-api.test.mjs`、滚动摘要 `tests/book-rollup.test.mjs`，上下文超预算裁块 `tests/chapter-context-trim.test.mjs`，上下文 FTS 召回 `tests/chapter-context-fts.test.mjs` + `tests/search-fts-recall.test.mjs`，上下文预算 `tests/chapter-context-budget.test.mjs`、上下文置顶/排除 `tests/chapter-context-pin-exclude.test.mjs`，全局搜索 FTS5 `tests/search-fts.test.mjs` + `tests/search-api.test.mjs`（MATCH 命中、`limit`、空查询），编辑器 Markdown 预览 `tests/markdown-preview.test.mjs`（标题/列表/代码块/转义防注入 + 工作台编辑/预览/分栏接入），含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
 - `pnpm build`：通过（45 个 API 路由，7 个页面：4 个静态预渲染 `/`、`/backups`、`/stats`、`/_not-found` + 3 个动态页 `/books/[id]`、`/books/[id]/find-replace`、`/books/[id]/volumes`）。
 - 真实 LLM 烟测：建书 → 设定 → 大纲 → 建章 → 流式生成 → 落库 → 检查 → 导出，链路可用。
 - 浏览器验证（人工 Playwright）：书架、三栏工作台、卷分组、批量操作、版本 diff、390px 响应式均通过；最近一次 AW 为 12/12。
@@ -136,19 +136,19 @@
 
 #### B. AI 上下文工程
 
-现状：已有单章上下文预览、块级排除与置顶·排除、注入预算、**本书内 FTS 召回块与设定/章节加成**（见上）；仍缺分层记忆与自动按预算裁块。
+现状：已有单章上下文预览、块级排除与置顶·排除、注入字数预算面板、**本书内 FTS 召回块**与设定/章节加成、**超预算规则阶梯自动裁块**（`chapter-context-trim.js`）、**滚动摘要**（全书 / 当前卷派生提要 + **LLM 全书 / 本卷浓缩缓存**，`rollup_meta.volumes`）；预览与流式生成共用 `selectChapterContext`。
 
 仍缺：
 
-- token 预算裁剪仍为规则阶梯：超 `LINGWEN_CONTEXT_CHAR_LIMIT` 时自动裁块（见上），但无按相关度得分的最优裁剪、无真实 tokenizer。
+- token 预算裁剪仍为规则阶梯（非相关度最优）：自动裁块已落地，但无按 FTS/提及得分的智能删减、无真实 tokenizer。
 - 检索式记忆仍偏最小：已有 FTS5 召回注入，无 embedding、无跨书检索、无伏笔专门表。
-- 分层记忆仍偏少：已有全书/卷滚动摘要注入与全书浓缩缓存；缺人物当前状态卡、未回收伏笔清单等结构化记忆。
-- 上下文可控性仍有限：已有块级字数预算可视化；无按条拖拽排序、无跨会话记忆预设、无真实 tokenizer。
+- 分层记忆仍偏少：滚动摘要 + 全书/卷浓缩已覆盖「情节脉络」，仍缺人物当前状态卡、未回收伏笔清单等结构化记忆。
+- 上下文可控性仍有限：已有块级字数预算可视化；无按条拖拽排序、无跨会话记忆预设、无浓缩缓存过期提示与一键 `scope: both` 刷新。
 - 没有冲突消解：设定与正文、别名与真名、时间线矛盾时没有提示或优先级规则。
 - 没有 prompt 版本化与 A/B：提示词散落在代码里，改动无法回滚/对比效果。
 - 没有成本与缓存观测：无 token 统计、单章成本、缓存命中率，也没有失败重试与备用模型路由（与 P1-4 相关）。
 
-建议最小下一步：embedding 或伏笔清单为可选增强；卷表与人物关系为结构性大单。
+建议最小下一步：**结构化记忆**（人物状态卡 / 伏笔清单注入，可先复用 bible 分类）或多卷样本书 **上下文全链路烟测**；embedding 为可选增强；卷表与人物关系为结构性大单。
 
 #### C. 人物关系 / 时间线 / 世界观视图
 
@@ -168,7 +168,7 @@
 ### P1 · 可用性与数据安全
 
 1. **无鉴权与请求防护**：所有写接口无登录、无 CSRF、无速率限制；只适合本机单用户，端口一旦暴露即可被任意修改数据。
-2. **无自动备份**：只有手动 JSON 导出；SQLite 单文件损坏、误删书、误批量删除无法回滚到全局快照。建议加「每日自动快照 + 保留 N 份」。
+2. **备份仍为单文件级（部分解决）**：已有 `VACUUM INTO` 日启备份 + `/backups` 管理（见 §2.5）；仍缺一键从备份恢复 UI、导出 JSON 与备份的联动说明、异地副本。
 3. **多标签页并发覆盖（部分解决）**：章节已有 `version` 乐观锁，保存带版本号，不一致返回 409 且前端回读服务端内容并提示，不会静默覆盖；仍缺「对比差异后保留本地强制覆盖」按钮，冲突时本地未保存改动被服务端内容替换（有提示，但无合并界面）。
 4. **AI 失败无重试/降级**：generate / polish / assist 上游超时或 429 时只回错误，没有自动重试、备用模型或断点续跑；长章节生成中途失败需人工重来。
 
