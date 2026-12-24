@@ -6,6 +6,7 @@ import { useParams, useRouter } from 'next/navigation';
 import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
 import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
 import { DIFF_LINE_LIMIT, diffLines } from '../../../lib/chapter-revision-diff.js';
+import { filterRevisions } from '../../../lib/revision-filter.js';
 import {
   CHARACTER_STATUSES,
   characterFormValues,
@@ -310,6 +311,9 @@ const REVISION_SOURCE_LABELS: Record<string, string> = {
   'pre-restore': '恢复前备份',
 };
 
+/** 版本历史来源筛选项（顺序固定；空串表示「全部来源」，不传 'all' 以免与来源白名单混淆）。 */
+const REVISION_SOURCE_FILTER_OPTIONS = ['manual', 'generate', 'restore', 'pre-restore'] as const;
+
 /** 来源不在白名单内时原样回显，避免静默丢信息。 */
 function revisionSourceLabel(source: string): string {
   return REVISION_SOURCE_LABELS[source] ?? source;
@@ -409,6 +413,16 @@ export default function BookDetailPage() {
   const [compareTargetId, setCompareTargetId] = useState<string | null>(null);
   const [compareTarget, setCompareTarget] = useState<ChapterRevisionDetail | null>(null);
   const [compareTargetLoading, setCompareTargetLoading] = useState(false);
+  // 版本历史筛选：备注关键词 + 来源（'' / 'all' 表示不过滤），纯展示层过滤，不改数据、不落库。
+  const [revisionQuery, setRevisionQuery] = useState('');
+  const [revisionSourceFilter, setRevisionSourceFilter] = useState('');
+  const filteredRevisions = useMemo(
+    () => filterRevisions(revisions, { query: revisionQuery, source: revisionSourceFilter }),
+    [revisions, revisionQuery, revisionSourceFilter],
+  );
+  // 是否处于筛选态：用于区分「暂无快照」与「无匹配快照」并显示「清除筛选」。
+  const revisionFilterActive =
+    revisionQuery.trim() !== '' || revisionSourceFilter.trim() !== '';
 
   // 大纲：可编辑行 + 当前展开编辑的行 key 与草稿
   const [outlineRows, setOutlineRows] = useState<OutlineRow[]>([]);
@@ -4052,46 +4066,116 @@ export default function BookDetailPage() {
                   {revisions.length === 0 ? (
                     <p className="muted">{revisionsLoading ? '加载中…' : '暂无历史版本'}</p>
                   ) : (
-                    revisions.map((revision) => (
+                    <>
+                      {/* 筛选条：备注关键词 + 来源，纯展示层过滤（不改数据、不影响预览/对比/恢复/删除/导出）。 */}
                       <div
-                        key={`revision-${revision.id}`}
-                        style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          gap: 8,
+                          alignItems: 'center',
+                          minWidth: 0,
+                          maxWidth: '100%',
+                        }}
                       >
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            void handleOpenRevision(revision);
+                        <input
+                          className="input"
+                          type="search"
+                          aria-label="按备注关键词筛选版本"
+                          placeholder="搜索备注关键词"
+                          value={revisionQuery}
+                          onChange={(event) => setRevisionQuery(event.target.value)}
+                          style={{
+                            flex: '1 1 160px',
+                            minWidth: 0,
+                            maxWidth: '100%',
+                            boxSizing: 'border-box',
                           }}
-                          style={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left' }}
-                        >
-                        <span className="muted">{formatRevisionTime(revision.createdAt)}</span>
-                        <span className="badge">{revisionSourceLabel(revision.source)}</span>
-                        <span className="muted">{revision.wordCount} 字</span>
-                        {revision.note !== null ? (
-                          <span className="muted" style={{ display: 'block' }}>
-                            备注：{revision.note}
-                          </span>
-                        ) : null}
-                        {revision.preview !== '' ? (
-                          <span className="muted" style={{ display: 'block' }}>
-                            {revision.preview}
-                          </span>
-                        ) : null}
-                        </button>
-                        <button
-                          type="button"
-                          className="btn"
-                          onClick={() => {
-                            void handleDeleteRevision(revision);
+                        />
+                        <select
+                          className="input"
+                          aria-label="按来源筛选版本"
+                          value={revisionSourceFilter}
+                          onChange={(event) => setRevisionSourceFilter(event.target.value)}
+                          style={{
+                            flex: '0 1 150px',
+                            minWidth: 0,
+                            maxWidth: '100%',
+                            boxSizing: 'border-box',
                           }}
-                          disabled={deletingRevisionId !== null || restoringRevisionId !== null}
-                          aria-label={`删除 ${formatRevisionTime(revision.createdAt)} 的版本`}
                         >
-                          {deletingRevisionId === revision.id ? '删除中…' : '删除'}
-                        </button>
+                          <option value="">全部来源</option>
+                          {REVISION_SOURCE_FILTER_OPTIONS.map((source) => (
+                            <option key={`revision-source-${source}`} value={source}>
+                              {revisionSourceLabel(source)}
+                            </option>
+                          ))}
+                        </select>
+                        <span className="muted" style={{ fontSize: 13 }}>
+                          {`显示 ${filteredRevisions.length} / ${revisions.length} 条`}
+                        </span>
+                        {revisionFilterActive ? (
+                          <button
+                            type="button"
+                            className="btn btn-ghost"
+                            onClick={() => {
+                              setRevisionQuery('');
+                              setRevisionSourceFilter('');
+                            }}
+                          >
+                            清除筛选
+                          </button>
+                        ) : null}
                       </div>
-                    ))
+                      {filteredRevisions.length === 0 ? (
+                        <p className="muted">
+                          无匹配快照：没有符合当前筛选条件的历史版本（共 {revisions.length} 条）
+                        </p>
+                      ) : (
+                        filteredRevisions.map((revision) => (
+                          <div
+                            key={`revision-${revision.id}`}
+                            style={{ display: 'flex', gap: 8, alignItems: 'flex-start' }}
+                          >
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                void handleOpenRevision(revision);
+                              }}
+                              style={{ display: 'block', flex: 1, minWidth: 0, textAlign: 'left' }}
+                            >
+                              <span className="muted">
+                                {formatRevisionTime(revision.createdAt)}
+                              </span>
+                              <span className="badge">{revisionSourceLabel(revision.source)}</span>
+                              <span className="muted">{revision.wordCount} 字</span>
+                              {revision.note !== null ? (
+                                <span className="muted" style={{ display: 'block' }}>
+                                  备注：{revision.note}
+                                </span>
+                              ) : null}
+                              {revision.preview !== '' ? (
+                                <span className="muted" style={{ display: 'block' }}>
+                                  {revision.preview}
+                                </span>
+                              ) : null}
+                            </button>
+                            <button
+                              type="button"
+                              className="btn"
+                              onClick={() => {
+                                void handleDeleteRevision(revision);
+                              }}
+                              disabled={deletingRevisionId !== null || restoringRevisionId !== null}
+                              aria-label={`删除 ${formatRevisionTime(revision.createdAt)} 的版本`}
+                            >
+                              {deletingRevisionId === revision.id ? '删除中…' : '删除'}
+                            </button>
+                          </div>
+                        ))
+                      )}
+                    </>
                   )}
                   {revisionPreview !== null ? (
                     <div className="stack">
