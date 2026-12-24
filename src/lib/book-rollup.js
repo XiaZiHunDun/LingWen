@@ -233,6 +233,23 @@ export function parseRollupMeta(raw) {
  * @param {{ throughChapterId?: number | null }} meta
  * @param {object | null} previousChapter
  */
+/**
+ * 写作本章时，全书浓缩应涵盖的最后一章 id（上一章；首章返回 null）。
+ *
+ * @param {object[]} chapters
+ * @param {number | null} currentChapterId
+ * @returns {number | null}
+ */
+export function resolveRollupThroughChapterId(chapters, currentChapterId) {
+  if (currentChapterId === null || !Number.isInteger(currentChapterId)) return null;
+  const sorted = sortChapters(Array.isArray(chapters) ? chapters : []);
+  const index = sorted.findIndex((chapter) => idOf(chapter) === currentChapterId);
+  if (index <= 0) return null;
+  const previous = sorted[index - 1];
+  const prevId = idOf(previous);
+  return prevId === Number.MAX_SAFE_INTEGER ? null : prevId;
+}
+
 export function isRollupCacheFresh(meta, previousChapter) {
   if (meta?.throughChapterId === null || meta?.throughChapterId === undefined) return false;
   if (previousChapter === null) return true;

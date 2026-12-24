@@ -34,6 +34,10 @@ export declare function parseRollupMeta(raw: unknown): {
   throughChapterId: number | null;
   updatedAt: string | null;
 };
+export declare function resolveRollupThroughChapterId(
+  chapters: object[],
+  currentChapterId: number | null,
+): number | null;
 export declare function isRollupCacheFresh(
   meta: { throughChapterId?: number | null },
   previousChapter: object | null,

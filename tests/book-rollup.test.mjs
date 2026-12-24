@@ -5,6 +5,7 @@ import {
   buildRollupPromptBlock,
   buildRollingRollupTexts,
   isRollupCacheFresh,
+  resolveRollupThroughChapterId,
   stitchChapterRollupLines,
 } from '../src/lib/book-rollup.js';
 import { buildBookRollupPrompt } from '../src/lib/book-rollup-prompt.js';
@@ -68,4 +69,13 @@ test('buildBookRollupPrompt 与缓存新鲜度', () => {
 
 test('buildRollupPromptBlock 无内容时返回 null', () => {
   assert.equal(buildRollupPromptBlock({}), null);
+});
+
+test('resolveRollupThroughChapterId 返回上一章 id', () => {
+  const chapters = [
+    { id: 1, seq: 1, title: '一' },
+    { id: 2, seq: 2, title: '二' },
+  ];
+  assert.equal(resolveRollupThroughChapterId(chapters, 2), 1);
+  assert.equal(resolveRollupThroughChapterId(chapters, 1), null);
 });

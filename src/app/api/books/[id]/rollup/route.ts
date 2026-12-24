@@ -1,14 +1,13 @@
-import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
 import {
   buildRollingRollupTexts,
   chapterRollupLineText,
+  resolveRollupThroughChapterId,
   ROLLUP_BOOK_MAX_CHARS,
 } from '@/lib/book-rollup.js';
 import { buildBookRollupPrompt } from '@/lib/book-rollup-prompt.js';
 import { clipSummary, SUMMARY_MAX_TOKENS } from '@/lib/chapter-summary.js';
 import { getBook, listChapters, logLlm, updateBook } from '@/lib/repo.js';
-import { chat, isLlmConfigured, LlmError } from '@/lib/llm.js';
 
 export const dynamic = 'force-dynamic';
 
@@ -16,6 +15,16 @@ function parseId(raw: string): number | null {
   const value = Number(raw);
   if (!Number.isFinite(value) || !Number.isInteger(value)) return null;
   return value;
+}
+
+/** @param {unknown} value */
+function parseChapterId(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isInteger(value) && value > 0) return value;
+  if (typeof value === 'string' && /^\d+$/.test(value.trim())) {
+    const parsed = Number(value.trim());
+    if (Number.isSafeInteger(parsed) && parsed > 0) return parsed;
+  }
+  return null;
 }
 
 /**
@@ -27,11 +36,11 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
     const { id } = await params;
     const bookId = parseId(id);
     if (bookId === null) {
-      return NextResponse.json({ error: 'id 非法：必须是数字' }, { status: 400 });
+      return Response.json({ error: 'id 非法：必须是数字' }, { status: 400 });
     }
     const book = getBook(bookId);
     if (book === undefined) {
-      return NextResponse.json({ error: '书籍不存在' }, { status: 404 });
+      return Response.json({ error: '书籍不存在' }, { status: 404 });
     }
     const chapters = listChapters(bookId);
     const current = chapters.length > 0 ? chapters[chapters.length - 1] : null;
@@ -40,13 +49,13 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
       typeof book.rollupSummary === 'string' && book.rollupSummary.trim() !== ''
         ? book.rollupSummary.trim()
         : null;
-    return NextResponse.json({
+    return Response.json({
       cachedBookRollup: cached,
       rollupMeta: book.rollupMeta ?? null,
       derived,
     });
   } catch (err) {
-    return NextResponse.json(
+    return Response.json(
       { error: err instanceof Error ? err.message : String(err) },
       { status: 500 },
     );
@@ -64,28 +73,31 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const { id } = await params;
     const bookId = parseId(id);
     if (bookId === null) {
-      return NextResponse.json({ error: 'id 非法：必须是数字' }, { status: 400 });
+      return Response.json({ error: 'id 非法：必须是数字' }, { status: 400 });
     }
     const book = getBook(bookId);
     if (book === undefined) {
-      return NextResponse.json({ error: '书籍不存在' }, { status: 404 });
+      return Response.json({ error: '书籍不存在' }, { status: 404 });
     }
-    if (!isLlmConfigured()) {
-      return NextResponse.json({ error: 'LLM 未配置：请设置 OPENAI_API_KEY' }, { status: 400 });
-    }
-
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
     const chapters = listChapters(bookId);
     if (chapters.length === 0) {
-      return NextResponse.json({ error: '本书尚无章节' }, { status: 400 });
+      return Response.json({ error: '本书尚无章节' }, { status: 400 });
     }
 
     let throughId: number | null = null;
-    if (typeof body.throughChapterId === 'number' && Number.isInteger(body.throughChapterId)) {
-      throughId = body.throughChapterId;
+    const throughFromBody = parseChapterId(body.throughChapterId);
+    const currentFromBody = parseChapterId(body.currentChapterId);
+    if (throughFromBody !== null) {
+      throughId = throughFromBody;
+    } else if (currentFromBody !== null) {
+      throughId = resolveRollupThroughChapterId(chapters, currentFromBody);
     } else {
       const last = chapters[chapters.length - 1];
       throughId = typeof last.id === 'number' ? last.id : null;
+    }
+    if (throughId === null) {
+      return Response.json({ error: '没有可压缩的前文章节（本书首章或尚未建章）' }, { status: 400 });
     }
 
     const included = chapters.filter((chapter) => {
@@ -95,7 +107,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     });
     const lines = included.map((chapter) => chapterRollupLineText(chapter));
     if (lines.length === 0) {
-      return NextResponse.json({ error: '没有可用于压缩的章节' }, { status: 400 });
+      return Response.json({ error: '没有可用于压缩的章节' }, { status: 400 });
+    }
+
+    const llm = await import('@/lib/llm.js');
+    if (!llm.isLlmConfigured()) {
+      return Response.json({ error: 'LLM 未配置：请设置 OPENAI_API_KEY' }, { status: 400 });
     }
 
     const title = typeof book.title === 'string' ? book.title : '';
@@ -108,7 +125,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const startedAt = Date.now();
     let raw = '';
     try {
-      raw = await chat({
+      raw = await llm.chat({
         messages: [
           { role: 'system', content: system },
           { role: 'user', content: user },
@@ -118,13 +135,13 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       });
     } catch (err) {
       const message =
-        err instanceof LlmError ? err.message : err instanceof Error ? err.message : String(err);
-      return NextResponse.json({ error: message }, { status: 502 });
+        err instanceof llm.LlmError ? err.message : err instanceof Error ? err.message : String(err);
+      return Response.json({ error: message }, { status: 502 });
     }
 
     const summary = clipSummary(raw, maxChars);
     if (summary === '') {
-      return NextResponse.json({ error: 'LLM 未返回可用摘要' }, { status: 502 });
+      return Response.json({ error: 'LLM 未返回可用摘要' }, { status: 502 });
     }
 
     const meta = JSON.stringify({
@@ -141,14 +158,14 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       elapsedMs: Date.now() - startedAt,
     });
 
-    return NextResponse.json({
+    return Response.json({
       rollupSummary: summary,
       rollupMeta: meta,
       chars: summary.length,
       book: updated,
     });
   } catch (err) {
-    return NextResponse.json(
+    return Response.json(
       { error: err instanceof Error ? err.message : String(err) },
       { status: 500 },
     );

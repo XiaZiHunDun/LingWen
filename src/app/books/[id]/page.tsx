@@ -34,6 +34,8 @@ interface Book {
   summary: string | null;
   style: string | null;
   updatedAt: string | null;
+  rollupSummary?: string | null;
+  rollupMeta?: string | null;
 }
 
 interface Outline {
@@ -547,6 +549,7 @@ export default function BookDetailPage() {
   const [genRunning, setGenRunning] = useState(false);
   // 章节摘要（手动生成 / 生成后自动补）与「本次上下文」预览
   const [summaryRunning, setSummaryRunning] = useState(false);
+  const [rollupRunning, setRollupRunning] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextLoading, setContextLoading] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
@@ -556,6 +559,13 @@ export default function BookDetailPage() {
     promptText: string;
     bibleStats: { bibleTotal: number; bibleIncluded: number; bibleMentioned: number };
     ftsStats: { hitCount: number; blockLines: number; query: string | null };
+    rollupStats: {
+      chapterCount: number;
+      volumeChapterCount: number;
+      usedCache: boolean;
+      chars: number;
+      omitted: boolean;
+    };
     bibleItems: Array<{
       id: number;
       title: string;
@@ -632,6 +642,53 @@ export default function BookDetailPage() {
    * 拉一次上下文预览（块级排除 + 设定/章节条目的置顶与排除）。
    * 请求期间再次触发会中止上一次请求并让旧响应失效（seq 校验），避免旧响应覆盖新响应。
    */
+  const refreshBookRollup = () => {
+    const chapterId = selectedId;
+    if (chapterId === null || rollupRunning) return;
+    const ordered = chapters
+      .slice()
+      .sort((a, b) => (a.seq ?? 0) - (b.seq ?? 0) || a.id - b.id);
+    const index = ordered.findIndex((item) => item.id === chapterId);
+    const throughChapterId = index > 0 ? ordered[index - 1].id : null;
+    if (throughChapterId === null) {
+      showNotice('本书尚无前文章节，无法生成全书浓缩');
+      return;
+    }
+    setRollupRunning(true);
+    void fetch(`/api/books/${bookId}/rollup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ currentChapterId: chapterId, throughChapterId }),
+    })
+      .then(async (res) => ({
+        ok: res.ok,
+        data: (await res.json().catch(() => ({}))) as {
+          rollupSummary?: string;
+          rollupMeta?: string;
+          error?: string;
+        },
+      }))
+      .then(({ ok, data }) => {
+        if (!ok || typeof data.rollupSummary !== 'string') {
+          showNotice(`全书浓缩失败：${data.error ?? '未知错误'}`);
+          return;
+        }
+        setBook((prev) =>
+          prev === null
+            ? prev
+            : {
+                ...prev,
+                rollupSummary: data.rollupSummary,
+                rollupMeta: data.rollupMeta ?? null,
+              },
+        );
+        showNotice(`已更新全书浓缩（${data.rollupSummary.length} 字）`);
+        if (contextOpen) loadContextPreview(currentContextPreviewQuery());
+      })
+      .catch(() => showNotice('全书浓缩失败，请稍后重试'))
+      .finally(() => setRollupRunning(false));
+  };
+
   const loadContextPreview = (query: ContextPreviewQuery) => {
     const chapterId = selectedId;
     if (chapterId === null) return;
@@ -685,6 +742,13 @@ export default function BookDetailPage() {
               hitCount?: number;
               blockLines?: number;
               query?: string | null;
+            };
+            rollup?: {
+              chapterCount?: number;
+              volumeChapterCount?: number;
+              usedCache?: boolean;
+              chars?: number;
+              omitted?: boolean;
             };
             bibleItems?: Array<{
               id?: number;
@@ -771,6 +835,25 @@ export default function BookDetailPage() {
           }
           return out;
         };
+        const mapRollupStats = () => {
+          const raw = data.stats?.rollup;
+          if (raw === null || typeof raw !== 'object') {
+            return {
+              chapterCount: 0,
+              volumeChapterCount: 0,
+              usedCache: false,
+              chars: 0,
+              omitted: false,
+            };
+          }
+          return {
+            chapterCount: num(raw.chapterCount),
+            volumeChapterCount: num(raw.volumeChapterCount),
+            usedCache: raw.usedCache === true,
+            chars: num(raw.chars),
+            omitted: raw.omitted === true,
+          };
+        };
         const mapFtsStats = () => {
           const raw = data.stats?.ftsRecall;
           if (raw === null || typeof raw !== 'object') {
@@ -838,6 +921,7 @@ export default function BookDetailPage() {
             bibleMentioned: num(data.stats?.bibleMentioned),
           },
           ftsStats: mapFtsStats(),
+          rollupStats: mapRollupStats(),
           bibleItems: mapBibleItems(),
           chapterItems: mapChapterItems(),
           budget: mapBudget(),
@@ -4926,12 +5010,20 @@ export default function BookDetailPage() {
                             prev.map((item) => (item.id === chapterId ? { ...item, summary } : item)),
                           );
                           showNotice(`已生成摘要（${summary.length} 字）`);
+                          if (contextOpen) loadContextPreview(currentContextPreviewQuery());
                         })
                         .catch(() => showNotice('摘要生成失败，请稍后重试'))
                         .finally(() => setSummaryRunning(false));
                     }}
                   >
                     {summaryRunning ? '摘要生成中…' : '生成摘要'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={rollupRunning || selectedId === null || chapters.length < 2}
+                    onClick={() => refreshBookRollup()}
+                  >
+                    {rollupRunning ? '浓缩生成中…' : '刷新全书浓缩'}
                   </button>
                   <button
                     type="button"
@@ -5058,6 +5150,26 @@ export default function BookDetailPage() {
                             {`FTS 召回 ${contextPreview.ftsStats.hitCount} 条 · 注入块 ${contextPreview.ftsStats.blockLines} 行`}
                             {contextPreview.ftsStats.query !== null
                               ? ` · 查询 ${contextPreview.ftsStats.query.length > 48 ? `${contextPreview.ftsStats.query.slice(0, 48)}…` : contextPreview.ftsStats.query}`
+                              : ''}
+                          </p>
+                        ) : null}
+                        {contextPreview.rollupStats.chapterCount > 0 ||
+                        contextPreview.rollupStats.usedCache ? (
+                          <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
+                            {`滚动摘要：纳入 ${contextPreview.rollupStats.chapterCount} 章前情提要`}
+                            {contextPreview.rollupStats.volumeChapterCount > 0
+                              ? ` · 本卷 ${contextPreview.rollupStats.volumeChapterCount} 章`
+                              : ''}
+                            {contextPreview.rollupStats.usedCache ? ' · 含全书浓缩缓存' : ''}
+                            {contextPreview.rollupStats.omitted
+                              ? ' · 滚动块已手动排除'
+                              : contextPreview.rollupStats.chars > 0
+                                ? ` · 块 ${contextPreview.rollupStats.chars} 字`
+                                : ''}
+                            {book?.rollupSummary !== null &&
+                            book?.rollupSummary !== undefined &&
+                            book.rollupSummary.trim() !== ''
+                              ? ` · 缓存 ${book.rollupSummary.trim().length} 字`
                               : ''}
                           </p>
                         ) : null}
