@@ -65,3 +65,39 @@ export declare function formatVolumeLine(
 export declare function formatFinalProgress(
   item: { chapterCount?: number | null; finalCount?: number | null } | null | undefined,
 ): string;
+
+/**
+ * 定稿占比百分比文案：`Math.round(finalCount / chapterCount * 100)%`。
+ * 总章数为 0（含 0/0）或非法 / 缺失 / 负数入参一律返回「0%」；四舍五入取整（2/3 → 「67%」，3/4 → 「75%」）。
+ */
+export declare function formatFinalRate(
+  finalCount: number | null | undefined,
+  chapterCount: number | null | undefined,
+): string;
+
+/** 全书汇总行统计（卷列表汇成一行）。 */
+export interface BookVolumeSummary {
+  /** 有章节的卷行数（chapterCount > 0 的行；空卷占位与空书的未分卷占位不计入，空书为 0）。 */
+  volumeCount: number;
+  chapterCount: number;
+  wordCount: number;
+  finalCount: number;
+  /** 全书定稿占比文案（= formatFinalRate(finalCount, chapterCount)，空书为「0%」）。 */
+  finalRate: string;
+}
+
+/**
+ * 全书汇总：把卷列表（buildVolumeList 的结果）汇总为
+ * `{ volumeCount, chapterCount, wordCount, finalCount, finalRate }`。
+ * 「全书定稿进度」文案可直接用 `formatFinalProgress(summary)` 得到「定稿 X/Y 章」。
+ */
+export declare function buildBookVolumeSummary(
+  items:
+    | readonly {
+        chapterCount?: number | null;
+        wordCount?: number | null;
+        finalCount?: number | null;
+      }[]
+    | null
+    | undefined,
+): BookVolumeSummary;

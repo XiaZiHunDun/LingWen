@@ -9,7 +9,9 @@
  *   - 每卷一行：formatVolumeLine 输出「卷名 · N 章 · M 字」，
  *     空卷（还没有任何章节的卷 / 没有未分卷章节时的「未分卷」占位）输出「0 章 · 0 字」；
  *   - 每卷同一行附带「定稿 X/Y 章」（formatFinalProgress：X = status === 'final' 的定稿章数，
- *     Y = 该卷总章数，空卷显示「定稿 0/0 章」）；
+ *     Y = 该卷总章数，空卷显示「定稿 0/0 章」），旁边再显示该卷定稿占比（formatFinalRate，如「75%」）；
+ *   - 页面顶部有全书汇总行：总卷数 / 总章数 / 总字数 / 全书定稿进度（formatFinalProgress）+ 定稿占比
+ *     （formatFinalRate），由 buildBookVolumeSummary(volumeList) 汇出（空书为 0 卷 · 0 章 · 0 字 · 定稿 0/0 章 · 0%）；
  *   - 改名 / 清除卷复用现有接口 PATCH /api/books/[id]/volumes（整书卷重命名，留空=清除卷），
  *     成功后重新拉一次章节，统计立即跟着更新。
  */
@@ -17,7 +19,13 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { buildVolumeList, formatFinalProgress, formatVolumeLine } from '../../../../lib/volume-stats.js';
+import {
+  buildBookVolumeSummary,
+  buildVolumeList,
+  formatFinalProgress,
+  formatFinalRate,
+  formatVolumeLine,
+} from '../../../../lib/volume-stats.js';
 
 type ChapterRow = {
   id: number;
@@ -57,6 +65,8 @@ export default function VolumeManagerPage() {
 
   // 卷列表：按全部章节汇总章节数与总字数，空卷（含未分卷占位）也会列出。
   const volumeList = useMemo(() => buildVolumeList(chapters), [chapters]);
+  // 全书汇总行：总卷数 / 总章数 / 总字数 / 定稿章数 + 定稿占比（空书为 0 卷 · 0 章 · 0 字 · 0%）。
+  const bookSummary = useMemo(() => buildBookVolumeSummary(volumeList), [volumeList]);
 
   const loadChapters = useCallback(async (): Promise<ChapterRow[]> => {
     const res = await fetch(`/api/books/${bookId}/chapters`);
@@ -155,6 +165,17 @@ export default function VolumeManagerPage() {
       {error !== null ? <p className="error">{error}</p> : null}
       {notice !== null ? <p className="muted">{notice}</p> : null}
 
+      {/* 全书汇总行：总卷数 / 总章数 / 总字数 / 全书定稿进度 + 定稿占比（空书：0 卷 · 0 章 · 0 字 · 定稿 0/0 章 · 0%）。 */}
+      {loading ? null : (
+        <section className="volume-manager-summary">
+          <p className="volume-manager-summary-line">
+            全书汇总：共 {bookSummary.volumeCount} 卷 · {bookSummary.chapterCount} 章 ·{' '}
+            {bookSummary.wordCount} 字 · {formatFinalProgress(bookSummary)} · 定稿占比{' '}
+            {bookSummary.finalRate}
+          </p>
+        </section>
+      )}
+
       {loading ? (
         <p className="muted">加载中…</p>
       ) : (
@@ -168,6 +189,10 @@ export default function VolumeManagerPage() {
                 <span className="volume-manager-line">{formatVolumeLine(item)}</span>
                 {/* 定稿进度：定稿章数 / 该卷总章数；空卷显示「定稿 0/0 章」。formatVolumeLine 格式保持不变。 */}
                 <span className="volume-manager-final muted">{formatFinalProgress(item)}</span>
+                {/* 该卷定稿占比：四舍五入取整（如 2/3 → 「67%」），空卷（0/0）显示「0%」。 */}
+                <span className="volume-manager-rate muted">
+                  {formatFinalRate(item.finalCount, item.chapterCount)}
+                </span>
                 {item.volume === '' ? null : (
                   <span className="volume-manager-actions">
                     <button

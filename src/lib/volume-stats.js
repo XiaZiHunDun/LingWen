@@ -188,3 +188,63 @@ export function formatFinalProgress(item) {
   const totalCount = typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 0;
   return `定稿 ${finalCount}/${totalCount} 章`;
 }
+
+/**
+ * 非负整数计数：null / undefined / 非数字 / 负数 / NaN / Infinity 一律按 0 计。
+ * @param {unknown} value
+ * @returns {number}
+ */
+function safeCount(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) return 0;
+  return value;
+}
+
+/**
+ * 定稿占比百分比文案：「Math.round(定稿章数 / 总章数 * 100)%」。
+ * - 总章数为 0（空书 / 空卷，含 0/0）一律返回「0%」；
+ * - 四舍五入取整（如 2/3 → 「67%」，3/4 → 「75%」，1/1 → 「100%」）；
+ * - 非法 / 缺失 / 负数入参按 0 处理（「0%」）。
+ * @param {number | null | undefined} finalCount 定稿章数
+ * @param {number | null | undefined} chapterCount 总章数
+ * @returns {string}
+ */
+export function formatFinalRate(finalCount, chapterCount) {
+  const final = safeCount(finalCount);
+  const total = safeCount(chapterCount);
+  if (total === 0 || final === 0) return '0%';
+  return `${Math.round((final / total) * 100)}%`;
+}
+
+/**
+ * 全书汇总行统计：把卷列表（buildVolumeList 的结果）汇成一个全书汇总对象。
+ * - volumeCount：有章节的卷行数（chapterCount > 0 的行；空卷占位、空书的未分卷占位都不计入，故空书为 0 卷）；
+ * - chapterCount / wordCount / finalCount：各卷对应字段之和（缺字段 / 非法 / 负数按 0 计）；
+ * - finalRate：全书定稿占比（= formatFinalRate(finalCount, chapterCount)，空书为「0%」）。
+ * 「全书定稿进度」文案可直接用 formatFinalProgress(汇总对象) 得到「定稿 X/Y 章」。
+ * @param {readonly any[] | null | undefined} items 卷行数组（每行含 chapterCount / wordCount / finalCount）
+ * @returns {{ volumeCount: number, chapterCount: number, wordCount: number, finalCount: number, finalRate: string }}
+ */
+export function buildBookVolumeSummary(items) {
+  const list = Array.isArray(items) ? items : [];
+  let volumeCount = 0;
+  let chapterCount = 0;
+  let wordCount = 0;
+  let finalCount = 0;
+
+  for (const item of list) {
+    if (item === null || item === undefined) continue;
+    const chapters = safeCount(item.chapterCount);
+    if (chapters > 0) volumeCount += 1;
+    chapterCount += chapters;
+    wordCount += safeCount(item.wordCount);
+    finalCount += safeCount(item.finalCount);
+  }
+
+  return {
+    volumeCount,
+    chapterCount,
+    wordCount,
+    finalCount,
+    finalRate: formatFinalRate(finalCount, chapterCount),
+  };
+}
