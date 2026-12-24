@@ -8,6 +8,8 @@
  *     全部由 volume-stats.js 的纯函数（groupChaptersByVolume / buildVolumeList）从章节算出；
  *   - 每卷一行：formatVolumeLine 输出「卷名 · N 章 · M 字」，
  *     空卷（还没有任何章节的卷 / 没有未分卷章节时的「未分卷」占位）输出「0 章 · 0 字」；
+ *   - 每卷同一行附带「定稿 X/Y 章」（formatFinalProgress：X = status === 'final' 的定稿章数，
+ *     Y = 该卷总章数，空卷显示「定稿 0/0 章」）；
  *   - 改名 / 清除卷复用现有接口 PATCH /api/books/[id]/volumes（整书卷重命名，留空=清除卷），
  *     成功后重新拉一次章节，统计立即跟着更新。
  */
@@ -15,7 +17,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
-import { buildVolumeList, formatVolumeLine } from '../../../../lib/volume-stats.js';
+import { buildVolumeList, formatFinalProgress, formatVolumeLine } from '../../../../lib/volume-stats.js';
 
 type ChapterRow = {
   id: number;
@@ -23,6 +25,8 @@ type ChapterRow = {
   title?: string | null;
   volume?: string | null;
   wordCount?: number | null;
+  /** 章节状态：'final' 才算定稿（统计「定稿 X/Y 章」用）。 */
+  status?: string | null;
 };
 
 /** 从错误响应里取 message / error 文案，取不到时用兜底文案。 */
@@ -162,6 +166,8 @@ export default function VolumeManagerPage() {
             >
               <div className="volume-manager-row">
                 <span className="volume-manager-line">{formatVolumeLine(item)}</span>
+                {/* 定稿进度：定稿章数 / 该卷总章数；空卷显示「定稿 0/0 章」。formatVolumeLine 格式保持不变。 */}
+                <span className="volume-manager-final muted">{formatFinalProgress(item)}</span>
                 {item.volume === '' ? null : (
                   <span className="volume-manager-actions">
                     <button

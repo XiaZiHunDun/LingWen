@@ -3,6 +3,8 @@
 export interface VolumeStatsChapter {
   volume?: string | null;
   wordCount?: number | null;
+  /** 章节状态；只有 'final' 才计入 finalCount。 */
+  status?: string | null;
 }
 
 export interface VolumeGroup<T extends VolumeStatsChapter = VolumeStatsChapter> {
@@ -13,6 +15,8 @@ export interface VolumeGroup<T extends VolumeStatsChapter = VolumeStatsChapter> 
   chapters: T[];
   chapterCount: number;
   wordCount: number;
+  /** 该卷 status === 'final' 的定稿章数。 */
+  finalCount: number;
 }
 
 export declare const UNGROUPED_VOLUME_LABEL: string;
@@ -55,4 +59,9 @@ export declare function formatVolumeLine(
       }
     | null
     | undefined,
+): string;
+
+/** 「定稿 X/Y 章」进度文案：X = finalCount，Y = chapterCount；缺字段按 0 处理。 */
+export declare function formatFinalProgress(
+  item: { chapterCount?: number | null; finalCount?: number | null } | null | undefined,
 ): string;

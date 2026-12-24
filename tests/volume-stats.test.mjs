@@ -4,6 +4,7 @@ import assert from 'node:assert/strict';
 import {
   UNGROUPED_VOLUME_LABEL,
   buildVolumeList,
+  formatFinalProgress,
   formatVolumeLine,
   formatVolumeStat,
   groupChaptersByVolume,
@@ -13,6 +14,11 @@ import {
 /** 造一条最简章节（只带分组相关字段）。 */
 function chapter(id, volume, wordCount) {
   return { id, title: `第 ${id} 章`, volume, wordCount };
+}
+
+/** 造一条带状态的最简章节。 */
+function statusChapter(id, volume, wordCount, status) {
+  return { id, title: `第 ${id} 章`, volume, wordCount, status };
 }
 
 test('normalizeVolumeName：null / undefined / 非字符串 / 纯空白都归一成未分卷（空串）', () => {
@@ -219,4 +225,86 @@ test('卷管理面板（/books/[id]/volumes）走 buildVolumeList / formatVolume
   assert.match(source, /formatVolumeLine/);
   // 卷改名 / 清除卷复用整书卷重命名接口
   assert.match(source, /\/volumes`/);
+});
+
+test('finalCount：只统计 status === "final" 的章节，其它状态（draft / 缺失 / 非法值）都不计入', () => {
+  const groups = groupChaptersByVolume([
+    statusChapter(1, '第一卷', 100, 'final'),
+    statusChapter(2, '第一卷', 200, 'draft'),
+    statusChapter(3, '第一卷', 300, null),
+    chapter(4, '第一卷', 400),
+    statusChapter(5, '第一卷', 500, 'unknown'),
+    statusChapter(6, '第一卷', 600, ' final '),
+    statusChapter(7, '第一卷', 700, 42),
+  ]);
+
+  assert.equal(groups.length, 1);
+  assert.equal(groups[0].chapterCount, 7);
+  assert.equal(groups[0].finalCount, 2);
+  // formatVolumeLine 输出不受 finalCount 影响
+  assert.equal(formatVolumeLine(groups[0]), '第一卷 · 7 章 · 2800 字');
+});
+
+test('finalCount：buildVolumeList 每卷各自计算定稿章数（含未分卷分组）', () => {
+  const list = buildVolumeList([
+    statusChapter(1, '第一卷', 100, 'final'),
+    statusChapter(2, '第一卷', 100, 'final'),
+    statusChapter(3, '第一卷', 100, 'draft'),
+    statusChapter(4, '第二卷', 50, 'draft'),
+    statusChapter(5, null, 10, 'final'),
+  ]);
+
+  assert.deepEqual(
+    list.map((item) => [item.volume, item.chapterCount, item.finalCount]),
+    [
+      ['第一卷', 3, 2],
+      ['第二卷', 1, 0],
+      ['', 1, 1],
+    ],
+  );
+  // 展示文案：「定稿 X/Y 章」，Y 为该卷总章数
+  assert.deepEqual(
+    list.map((item) => formatFinalProgress(item)),
+    ['定稿 2/3 章', '定稿 0/1 章', '定稿 1/1 章'],
+  );
+});
+
+test('finalCount：空卷（空书占位 / 未分卷占位 / declaredVolumes）一律为 0，展示「定稿 0/0 章」', () => {
+  const emptyBook = buildVolumeList([]);
+  assert.equal(emptyBook.length, 1);
+  assert.equal(emptyBook[0].finalCount, 0);
+  assert.equal(emptyBook[0].chapterCount, 0);
+  assert.equal(formatFinalProgress(emptyBook[0]), '定稿 0/0 章');
+  assert.equal(formatVolumeLine(emptyBook[0]), '未分卷 · 0 章 · 0 字');
+
+  const withDeclared = buildVolumeList([statusChapter(1, '第一卷', 100, 'final')], {
+    declaredVolumes: ['第二卷'],
+  });
+  assert.deepEqual(
+    withDeclared.map((item) => [item.label, item.chapterCount, item.finalCount, item.empty]),
+    [
+      ['第一卷', 1, 1, false],
+      ['第二卷', 0, 0, true],
+      [UNGROUPED_VOLUME_LABEL, 0, 0, true],
+    ],
+  );
+  assert.equal(formatFinalProgress(withDeclared[1]), '定稿 0/0 章');
+  assert.equal(formatFinalProgress(withDeclared[2]), '定稿 0/0 章');
+});
+
+test('formatFinalProgress：缺字段 / null / undefined 按 0 处理', () => {
+  assert.equal(formatFinalProgress({ chapterCount: 4, finalCount: 3 }), '定稿 3/4 章');
+  assert.equal(formatFinalProgress({ chapterCount: 0, finalCount: 0 }), '定稿 0/0 章');
+  assert.equal(formatFinalProgress({ chapterCount: 3 }), '定稿 0/3 章');
+  assert.equal(formatFinalProgress({ finalCount: 2 }), '定稿 2/0 章');
+  assert.equal(formatFinalProgress({}), '定稿 0/0 章');
+  assert.equal(formatFinalProgress(null), '定稿 0/0 章');
+  assert.equal(formatFinalProgress(undefined), '定稿 0/0 章');
+});
+
+test('卷管理面板：展示「定稿 X/Y 章」（走 formatFinalProgress）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/books/[id]/volumes/page.tsx', import.meta.url), 'utf8');
+  assert.match(source, /formatFinalProgress/);
+  assert.match(source, /status\?: string \| null/);
 });

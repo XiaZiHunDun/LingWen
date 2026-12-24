@@ -24,13 +24,26 @@ function chapterWordCount(wordCount) {
 }
 
 /**
+ * 是否定稿章节：status 去首尾空白后等于 'final' 才算。
+ * 其它值（缺失 / null / 'draft' / 非法值）一律不算定稿。
+ * @param {any} chapter
+ * @returns {boolean}
+ */
+function isFinalChapter(chapter) {
+  if (chapter === null || chapter === undefined) return false;
+  const status = chapter.status;
+  return typeof status === 'string' && status.trim() === 'final';
+}
+
+/**
  * 按卷分组：有卷章节保持「卷名首次出现」的顺序；未分卷（空串 / 纯空白 / null）始终排在最后。
+ * 每组额外统计 finalCount（status === 'final' 的定稿章数）。
  * @param {readonly any[] | null | undefined} chapters
- * @returns {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number }>}
+ * @returns {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, finalCount: number }>}
  */
 export function groupChaptersByVolume(chapters) {
   const list = Array.isArray(chapters) ? chapters : [];
-  /** @type {Map<string, { volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number }>} */
+  /** @type {Map<string, { volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, finalCount: number }>} */
   const named = new Map();
   const ungrouped = {
     volume: '',
@@ -38,6 +51,7 @@ export function groupChaptersByVolume(chapters) {
     chapters: [],
     chapterCount: 0,
     wordCount: 0,
+    finalCount: 0,
   };
 
   for (const chapter of list) {
@@ -49,13 +63,14 @@ export function groupChaptersByVolume(chapters) {
     } else {
       group = named.get(volume);
       if (group === undefined) {
-        group = { volume, label: volume, chapters: [], chapterCount: 0, wordCount: 0 };
+        group = { volume, label: volume, chapters: [], chapterCount: 0, wordCount: 0, finalCount: 0 };
         named.set(volume, group);
       }
     }
     group.chapters.push(chapter);
     group.chapterCount += 1;
     group.wordCount += chapterWordCount(chapter.wordCount);
+    if (isFinalChapter(chapter)) group.finalCount += 1;
   }
 
   const groups = [...named.values()];
@@ -65,22 +80,22 @@ export function groupChaptersByVolume(chapters) {
 }
 
 /**
- * 卷管理面板用的卷列表：按卷汇总章节数与总字数，并保证「空卷」也能出现在列表里。
+ * 卷管理面板用的卷列表：按卷汇总章节数、总字数与定稿章数，并保证「空卷」也能出现在列表里。
  * - 有卷分组保持「卷名首次出现」顺序；
- * - options.declaredVolumes 里声明过但当前还没有任何章节的卷名，按声明顺序追加为空卷（0 章 · 0 字）；
+ * - options.declaredVolumes 里声明过但当前还没有任何章节的卷名，按声明顺序追加为空卷（0 章 · 0 字 · 定稿 0 章）；
  * - 「未分卷」分组默认恒排在最后（options.includeUngrouped === false 时可隐去），
  *   没有未分卷章节时它就是一条 0 章 · 0 字的空卷占位。
  *
  * @param {readonly any[] | null | undefined} chapters
  * @param {{ declaredVolumes?: readonly unknown[] | null, includeUngrouped?: boolean } | null} [options]
- * @returns {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, empty: boolean }>}
+ * @returns {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, finalCount: number, empty: boolean }>}
  */
 export function buildVolumeList(chapters, options) {
   const groups = groupChaptersByVolume(chapters);
   const includeUngrouped = options?.includeUngrouped !== false;
   const declared = Array.isArray(options?.declaredVolumes) ? options.declaredVolumes : [];
 
-  /** @type {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, empty: boolean }>} */
+  /** @type {Array<{ volume: string, label: string, chapters: any[], chapterCount: number, wordCount: number, finalCount: number, empty: boolean }>} */
   const list = [];
   const seen = new Set();
   let ungrouped = null;
@@ -105,6 +120,7 @@ export function buildVolumeList(chapters, options) {
       chapters: [],
       chapterCount: 0,
       wordCount: 0,
+      finalCount: 0,
       empty: true,
     });
   }
@@ -118,6 +134,7 @@ export function buildVolumeList(chapters, options) {
       chapters: [],
       chapterCount: 0,
       wordCount: 0,
+      finalCount: 0,
       empty: true,
     });
   }
@@ -156,4 +173,18 @@ export function formatVolumeStat(group) {
       ? group.wordCount
       : 0;
   return `${chapterCount} 章 · ${wordCount} 字`;
+}
+
+/**
+ * 定稿进度展示文案：「定稿 X/Y 章」，X 为该卷定稿章数（finalCount），Y 为该卷总章数（chapterCount）。
+ * 缺字段按 0 处理；空卷（Y = 0）输出「定稿 0/0 章」。
+ * @param {{ chapterCount?: number | null, finalCount?: number | null } | null | undefined} item
+ * @returns {string}
+ */
+export function formatFinalProgress(item) {
+  const rawFinal = item !== null && item !== undefined ? item.finalCount : null;
+  const rawTotal = item !== null && item !== undefined ? item.chapterCount : null;
+  const finalCount = typeof rawFinal === 'number' && Number.isFinite(rawFinal) && rawFinal > 0 ? rawFinal : 0;
+  const totalCount = typeof rawTotal === 'number' && Number.isFinite(rawTotal) && rawTotal > 0 ? rawTotal : 0;
+  return `定稿 ${finalCount}/${totalCount} 章`;
 }
