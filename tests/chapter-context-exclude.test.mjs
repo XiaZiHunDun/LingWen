@@ -44,10 +44,11 @@ const ALL_KEYS = [
   'instruction',
 ];
 
-test('normalizeExcludeKeys：固定可排除 key 集合为 7 项', () => {
+test('normalizeExcludeKeys：固定可排除 key 集合为 8 项', () => {
   assert.deepEqual([...EXCLUDABLE_BLOCK_KEYS], [
     'book',
     'rollup',
+    'memory',
     'bible',
     'previous',
     'outline',

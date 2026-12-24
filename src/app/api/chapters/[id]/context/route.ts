@@ -1,6 +1,14 @@
 import { NextResponse } from 'next/server';
 import { getDb, initDb } from '@/lib/db.js';
-import { getBook, getChapter, listBible, listChapters, listOutlines } from '@/lib/repo.js';
+import {
+  getBook,
+  getChapter,
+  listBible,
+  listCharacterRelations,
+  listCharacters,
+  listChapters,
+  listOutlines,
+} from '@/lib/repo.js';
 import { loadFtsRecallForChapterContext } from '@/lib/search-fts-recall.js';
 import { resolveContextCharLimit } from '@/lib/chapter-context-budget.js';
 import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
@@ -66,11 +74,16 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
             instruction,
           });
 
+    const characters = bookId === null ? [] : listCharacters(bookId);
+    const characterRelations = bookId === null ? [] : listCharacterRelations(bookId);
+
     const context = selectChapterContext({
       book,
       bible,
       outlines,
       chapters,
+      characters,
+      characterRelations,
       currentChapter: chapter,
       existingContent: typeof chapter.content === 'string' ? chapter.content : '',
       targetWords,

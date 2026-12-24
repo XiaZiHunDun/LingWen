@@ -38,6 +38,11 @@ import {
   ROLLUP_BOOK_MAX_CHARS,
   ROLLUP_VOLUME_MAX_CHARS,
 } from './book-rollup.js';
+import {
+  buildStructuredMemoryBlock,
+  DEFAULT_MEMORY_MAX_CHARS,
+  partitionBibleByForeshadow,
+} from './chapter-context-memory.js';
 
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
@@ -65,6 +70,7 @@ export const INSTRUCTION_CHARS = 800;
 export const EXCLUDABLE_BLOCK_KEYS = [
   'book',
   'rollup',
+  'memory',
   'bible',
   'previous',
   'outline',
@@ -565,6 +571,8 @@ function taskText(mode) {
  *   limits?: object,
  *   ftsRecall?: object[],
  *   ftsQuery?: string | null,
+ *   characters?: object[],
+ *   characterRelations?: object[],
  * }} [input]
  * @returns {{
  *   blocks: Array<{ key: string, label: string, content: string, chars: number }>,
@@ -583,7 +591,14 @@ const MAX_CONTEXT_TRIM_ROUNDS = 48;
 function assembleChapterContext(input, trimPlan) {
   const source = input !== null && typeof input === 'object' ? input : {};
   const book = source.book === undefined ? null : source.book;
-  const bible = Array.isArray(source.bible) ? source.bible : [];
+  const bibleAll = Array.isArray(source.bible) ? source.bible : [];
+  const biblePartition = partitionBibleByForeshadow(bibleAll);
+  const bible = biblePartition.main;
+  const foreshadowBible = biblePartition.foreshadow;
+  const characters = Array.isArray(source.characters) ? source.characters : [];
+  const characterRelations = Array.isArray(source.characterRelations)
+    ? source.characterRelations
+    : [];
   const outlines = Array.isArray(source.outlines) ? source.outlines : [];
   const chapters = Array.isArray(source.chapters) ? source.chapters : [];
   const current =
@@ -674,11 +689,11 @@ function assembleChapterContext(input, trimPlan) {
   );
   // bible 被 exclude（或整块为空）时注入数 / 命中数记 0，总数与省略数仍按全量口径统计。
   const bibleInjected = !excludedKeys.has('bible') && bibleResult.included > 0;
-  stats.bibleTotal = bible.length;
+  stats.bibleTotal = bibleAll.length;
   stats.bibleIncluded = bibleInjected ? bibleResult.included : 0;
   stats.bibleMentioned = bibleInjected ? bibleResult.mentioned : 0;
-  stats.bibleOmitted = bible.length - stats.bibleIncluded;
-  stats.bibleItems = bible.map((item) => {
+  stats.bibleOmitted = bibleAll.length - stats.bibleIncluded;
+  stats.bibleItems = bibleAll.map((item) => {
     const itemId = idOf(item);
     const title = toText(item?.title).trim() || `设定 ${itemId}`;
     const excluded = excludeBibleSet.has(itemId);
@@ -735,6 +750,29 @@ function assembleChapterContext(input, trimPlan) {
   });
 
   const snippetNeedle = relevanceText.replace(/\s+/g, ' ').trim().slice(0, 24);
+  const memoryBlock =
+    trimPlan.omitMemory === true
+      ? null
+      : buildStructuredMemoryBlock({
+          characters,
+          relations: characterRelations,
+          foreshadowEntries: foreshadowBible,
+          relevanceText,
+          maxChars: trimPlan.memoryMaxChars ?? DEFAULT_MEMORY_MAX_CHARS,
+        });
+  const memoryInjected =
+    memoryBlock !== null && !excludedKeys.has('memory') && toText(memoryBlock.content).trim() !== '';
+  stats.memory = {
+    characterCount: characters.filter((row) => {
+      const status = toText(row?.status).trim().toLowerCase();
+      return status !== 'archived';
+    }).length,
+    foreshadowCount: foreshadowBible.length,
+    relationCount: characterRelations.length,
+    injected: memoryInjected,
+    chars: memoryInjected ? memoryBlock.chars : 0,
+  };
+
   const ftsRecallBuilt = buildFtsRecallBlock(ftsHits, snippetNeedle, limits);
   const rollupMeta = parseRollupMeta(book?.rollupMeta);
   const cachedRollup =
@@ -777,6 +815,7 @@ function assembleChapterContext(input, trimPlan) {
   const candidates = [
     trimPlan.omitBook ? null : buildBookBlock(book, limits),
     rollupBlock,
+    memoryBlock,
     bibleResult.block,
     previousBlock,
     buildOutlineBlock(outlines, current, limits),

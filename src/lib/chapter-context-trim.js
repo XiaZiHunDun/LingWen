@@ -7,6 +7,7 @@
 
 import { MAX_FTS_RECALL_ITEMS, FTS_RECALL_SNIPPET_CHARS } from './chapter-context-fts.js';
 import { ROLLUP_BOOK_MAX_CHARS, ROLLUP_VOLUME_MAX_CHARS } from './book-rollup.js';
+import { DEFAULT_MEMORY_MAX_CHARS } from './chapter-context-memory.js';
 
 const MAX_EARLIER_CHAPTERS = 20;
 const MIN_ROLLUP_BOOK = 400;
@@ -33,6 +34,8 @@ const EXISTING_TAIL_CHARS = 600;
  *   rollupBookMaxChars: number,
  *   rollupVolumeMaxChars: number,
  *   omitRollup: boolean,
+ *   memoryMaxChars: number,
+ *   omitMemory: boolean,
  * }} ContextTrimPlan */
 
 const MIN_FTS_HITS = 0;
@@ -45,6 +48,8 @@ const SUMMARY_STEP = 40;
 const MIN_EXISTING_TAIL = 200;
 const EXISTING_TAIL_STEP = 200;
 const MIN_BIBLE_ITEMS = 1;
+const MIN_MEMORY_CHARS = 320;
+const MEMORY_CHARS_STEP = 200;
 
 /**
  * @param {object} baseLimits resolveLimits 产物
@@ -74,6 +79,8 @@ export function createDefaultContextTrimPlan(baseLimits) {
     rollupBookMaxChars: ROLLUP_BOOK_MAX_CHARS,
     rollupVolumeMaxChars: ROLLUP_VOLUME_MAX_CHARS,
     omitRollup: false,
+    memoryMaxChars: DEFAULT_MEMORY_MAX_CHARS,
+    omitMemory: false,
   };
 }
 
@@ -182,6 +189,17 @@ export function advanceContextTrimPlan(plan, ctx = {}) {
     );
     return { plan: current, step: 'rollup_book' };
   }
+  if (!current.omitMemory && current.memoryMaxChars > MIN_MEMORY_CHARS) {
+    current.memoryMaxChars = Math.max(
+      MIN_MEMORY_CHARS,
+      current.memoryMaxChars - MEMORY_CHARS_STEP,
+    );
+    return { plan: current, step: 'memory_chars' };
+  }
+  if (!current.omitMemory) {
+    current.omitMemory = true;
+    return { plan: current, step: 'omit_memory' };
+  }
   if (!current.omitRollup) {
     current.omitRollup = true;
     return { plan: current, step: 'omit_rollup' };
@@ -209,6 +227,8 @@ export function describeContextTrimStep(step) {
     existing_tail: '缩短衔接正文尾',
     rollup_volume: '缩短卷级滚动摘要',
     rollup_book: '缩短全书滚动摘要',
+    memory_chars: '缩短结构化记忆',
+    omit_memory: '移除结构化记忆块',
     omit_rollup: '移除滚动摘要块',
     omit_book: '移除书籍信息块',
     omit_fts: '移除检索召回块',

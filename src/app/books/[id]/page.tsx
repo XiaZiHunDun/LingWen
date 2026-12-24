@@ -606,6 +606,7 @@ export default function BookDetailPage() {
   const contextExcludeOptions: Array<{ key: string; label: string }> = [
     { key: 'book', label: '书籍信息' },
     { key: 'rollup', label: '滚动摘要' },
+    { key: 'memory', label: '结构化记忆' },
     { key: 'bible', label: '设定集' },
     { key: 'previous', label: '前情提要' },
     { key: 'outline', label: '本章大纲' },

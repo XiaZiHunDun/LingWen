@@ -6,6 +6,8 @@ import {
   getBook,
   getChapter,
   listBible,
+  listCharacterRelations,
+  listCharacters,
   listChapters,
   listOutlines,
   logLlm,
@@ -119,11 +121,16 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
             instruction,
           });
 
+    const characters = bookId === null ? [] : listCharacters(bookId);
+    const characterRelations = bookId === null ? [] : listCharacterRelations(bookId);
+
     const context = selectChapterContext({
       book,
       bible,
       outlines,
       chapters,
+      characters,
+      characterRelations,
       currentChapter: chapter,
       existingContent,
       targetWords: programTargetWords,

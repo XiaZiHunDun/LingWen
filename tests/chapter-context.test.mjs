@@ -253,7 +253,9 @@ test('纯函数：不修改入参、结果可重复、空块不出现', () => {
   }
 
   const keys = first.blocks.map((block) => block.key);
-  assert.deepEqual(keys.slice(0, 4), ['book', 'rollup', 'bible', 'previous']);
+  const titleIndex = keys.indexOf('title');
+  const head = titleIndex >= 0 ? keys.slice(0, titleIndex) : keys;
+  assert.deepEqual(head, ['book', 'rollup', 'bible', 'previous']);
   assert.ok(keys.includes('title'));
   assert.equal(keys[keys.length - 1], 'task');
   assert.match(first.promptText, /^【书籍信息】/);
