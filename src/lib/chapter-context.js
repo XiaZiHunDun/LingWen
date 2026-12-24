@@ -34,6 +34,7 @@ import {
   buildRollingRollupTexts,
   isRollupCacheFresh,
   parseRollupMeta,
+  evaluateRollupCacheStatus,
   pickCachedVolumeRollup,
   ROLLUP_BOOK_MAX_CHARS,
   ROLLUP_VOLUME_MAX_CHARS,
@@ -796,11 +797,14 @@ function assembleChapterContext(input, trimPlan) {
           volumeLabel: rollupTexts.volumeLabel,
           omitVolumeDerived: cachedVolumeRollup !== '',
         });
+  const rollupCacheStatus = evaluateRollupCacheStatus(book, chapters, current);
   stats.rollup = {
     chapterCount: rollupTexts.chapterCount,
     volumeChapterCount: rollupTexts.volumeChapterCount,
     usedCache: cachedRollup !== '',
     usedVolumeCache: cachedVolumeRollup !== '',
+    bookCacheStale: rollupCacheStatus.bookCacheStale,
+    volumeCacheStale: rollupCacheStatus.volumeCacheStale,
     omitted: trimPlan.omitRollup === true,
     chars: rollupBlock === null ? 0 : rollupBlock.chars,
   };

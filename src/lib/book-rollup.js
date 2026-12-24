@@ -367,3 +367,43 @@ export function mergeRollupMetaForVolume(existingMetaRaw, volumeKey, entry) {
     volumes,
   });
 }
+
+/**
+ * 判断全书 / 本卷浓缩缓存是否仍覆盖「截至上一章 / 本卷前情」（供工作台过期提示）。
+ *
+ * @param {object | null | undefined} book
+ * @param {object[]} chapters
+ * @param {object | null} currentChapter
+ */
+export function evaluateRollupCacheStatus(book, chapters, currentChapter) {
+  const rollupMeta = parseRollupMeta(book?.rollupMeta);
+  const hasBookCache =
+    typeof book?.rollupSummary === 'string' && book.rollupSummary.trim() !== '';
+  const sorted = sortChapters(Array.isArray(chapters) ? chapters : []);
+  const before =
+    currentChapter === null || typeof currentChapter !== 'object'
+      ? []
+      : chaptersBefore(sorted, currentChapter);
+  const previousChapter = before.length > 0 ? before[before.length - 1] : null;
+  const bookCacheFresh = hasBookCache && isRollupCacheFresh(rollupMeta, previousChapter);
+  const volumeKey =
+    currentChapter === null || typeof currentChapter !== 'object'
+      ? ''
+      : volumeMatchKey(currentChapter.volume);
+  const volEntry = volumeKey === '' ? undefined : rollupMeta.volumes?.[volumeKey];
+  const hasVolumeCache =
+    volEntry !== undefined && toText(volEntry.summary).trim() !== '';
+  const volumeCacheFresh =
+    hasVolumeCache &&
+    currentChapter !== null &&
+    isVolumeRollupCacheFresh(volEntry, chapters, currentChapter);
+
+  return {
+    hasBookCache,
+    bookCacheFresh,
+    bookCacheStale: hasBookCache && !bookCacheFresh,
+    hasVolumeCache,
+    volumeCacheFresh: hasVolumeCache && volumeCacheFresh,
+    volumeCacheStale: hasVolumeCache && !volumeCacheFresh,
+  };
+}

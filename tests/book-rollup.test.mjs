@@ -8,6 +8,7 @@ import {
   isVolumeRollupCacheFresh,
   parseRollupMeta,
   pickCachedVolumeRollup,
+  evaluateRollupCacheStatus,
   resolveRollupThroughChapterId,
   resolveVolumeRollupThroughChapterId,
   stitchChapterRollupLines,
@@ -116,6 +117,27 @@ test('卷级浓缩缓存解析、新鲜度与 prompt 块', () => {
   });
   assert.match(block.content, /卷二脉络缓存/);
   assert.ok(!block.content.includes('不应再出现'));
+});
+
+test('evaluateRollupCacheStatus 标记过期全书与本卷缓存', () => {
+  const chapters = [
+    { id: 1, seq: 1, title: '一', volume: '第一卷' },
+    { id: 2, seq: 2, title: '二', volume: '第一卷' },
+    { id: 3, seq: 3, title: '三', volume: '第二卷' },
+  ];
+  const current = { id: 4, seq: 4, title: '写', volume: '第二卷' };
+  const volKey = volumeMatchKey('第二卷');
+  const status = evaluateRollupCacheStatus(
+    {
+      rollupSummary: '旧全书浓缩',
+      rollupMeta: JSON.stringify({ throughChapterId: 1, volumes: { [volKey]: { summary: '旧卷浓缩', throughChapterId: 2 } } }),
+    },
+    chapters,
+    current,
+  );
+  assert.equal(status.bookCacheStale, true);
+  assert.equal(status.volumeCacheStale, true);
+  assert.equal(status.bookCacheFresh, false);
 });
 
 test('selectChapterContext 注入本卷浓缩缓存', () => {
