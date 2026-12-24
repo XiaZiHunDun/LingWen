@@ -18,6 +18,7 @@
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
+import { ensureSearchFtsSchema } from './search-fts-index.js';
 
 /** 默认数据库文件路径，可用环境变量 LINGWEN_DB_PATH 覆盖。 */
 const DEFAULT_DB_PATH = 'data/lingwen.db';
@@ -252,6 +253,7 @@ function migrate(db) {
   ensureColumn(db, 'books', 'author', 'TEXT');
   // chapter_revisions.note：版本备注（可空，≤50 字），老库在此自动补列，既有数据 note 为 NULL。
   ensureColumn(db, 'chapter_revisions', 'note', 'TEXT');
+  ensureSearchFtsSchema(db);
 }
 
 /**

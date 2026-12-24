@@ -49,7 +49,7 @@
 
 ### 2.4 搜索、导入导出
 
-- 全局搜索：书名/章节标题/正文/大纲/设定，结果可跳转章节；书架防抖浮层 + 键盘导航。
+- 全局搜索：书架「全局搜索」跨章节 / 大纲 / 设定（`GET /api/search?q=&limit=`），底层为 SQLite **FTS5** 虚拟表 `search_fts`（`unicode61` 分词，按 `bm25` 相关度排序；`buildFtsMatchQuery` 把用户输入切成前缀词条）；章节 / 大纲 / 设定写入时由触发器增量同步，老库首次 `initDb` 自动建表并全量重建；默认 `limit=20`、上限 50；仍返回书目 + 类型 + 标题 + snippet，可跳转章节；防抖浮层 + 键盘导航。
 - 全文查找替换（作品级，支持范围与预览）。
 - 导入：Markdown（含预览拆分）、JSON 快照。
 - 导出：单章 MD；整书 MD / TXT / DOCX / EPUB / JSON；整书 Markdown 包（多文件 ZIP：README 索引 + 每章独立 .md，有卷章节按卷分目录）；可选大纲与设定集附录（整书 md 为附录块，MD 包为独立 appendix-outline.md / appendix-bible.md）；按卷插入卷标题。
@@ -98,9 +98,9 @@
 
 ## 5. 当前验证基线
 
-- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 433/433 通过、0 失败、0 跳过；56 个测试文件）。
+- 基线刷新：2026-12-24，`pnpm typecheck` / `pnpm test` / `pnpm build` 三条均通过（测试 438/438 通过、0 失败、0 跳过；58 个测试文件）。
 - `pnpm typecheck`：通过（`tsc --noEmit`，0 错误）。
-- `pnpm test`：**433/433**（`node --test tests/*.test.mjs`，56 个测试文件；含编辑器 Markdown 预览 `tests/markdown-preview.test.mjs`（标题/列表/代码块/转义防注入 + 工作台编辑/预览/分栏接入），含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
+- `pnpm test`：**438/438**（`node --test tests/*.test.mjs`，58 个测试文件；含全局搜索 FTS5 `tests/search-fts.test.mjs` + `tests/search-api.test.mjs`（MATCH 命中、`limit`、空查询），编辑器 Markdown 预览 `tests/markdown-preview.test.mjs`（标题/列表/代码块/转义防注入 + 工作台编辑/预览/分栏接入），含单章导出为 Markdown 的纯函数用例 `tests/chapter-export.test.mjs` 与路由 / 页面验收 `tests/chapter-export-api.test.mjs`（200 正文与 `Content-Type` / `Content-Disposition`、无卷章节、`txt`、非法 `format` 回落 md、400 / 404、编辑器「导出本章」按钮），PATCH 路由乐观锁 200/409 校验，卷改名 `PATCH /api/books/[id]/volumes` 路由验收 `tests/volume-rename-api.test.mjs`（库里旧卷名带首尾空格命中、入参旧卷名带首尾空格、新卷名自动 trim、清除卷 null / 纯空白、空旧卷名 400、不波及其它卷与其它书、命中行 version +1），以及卷管理全书汇总行 / 定稿占比 `buildBookVolumeSummary`、`formatFinalRate` 边界用例，章节目录筛选 `filterChapters` 的标题 / 卷名 / 大小写不敏感 / onlyDraft / 组合 / 空结果 / 非法入参用例 `tests/chapter-filter.test.mjs`，版本历史筛选 `filterRevisions` 的关键词 / 来源 / 组合 / 大小写不敏感 / 空结果 / 非法入参用例 `tests/revision-filter.test.mjs`，书架筛选 `filterBooks` 的书名 / 作者 / 简介 / 大小写不敏感 / 空查询 / 无匹配 / 非法入参用例 `tests/book-filter.test.mjs`，整书 Markdown 包导出纯函数 `tests/book-md-bundle.test.mjs`（README 索引、按卷分目录每章独立 `.md` 且与单章导出逐字节一致、空书、非法入参、`include=outline,bible` 附录文件与链接、ZIP 条目与文件名）与路由 / 页面验收 `tests/book-md-bundle-api.test.mjs`（`application/zip`、`Content-Disposition` 双文件名、空书、含卷章节、附录开关、非法 `format` 回落 zip、400 / 404、工作台「导出 MD 包（ZIP）」按钮）。
 - `pnpm build`：通过（45 个 API 路由，7 个页面：4 个静态预渲染 `/`、`/backups`、`/stats`、`/_not-found` + 3 个动态页 `/books/[id]`、`/books/[id]/find-replace`、`/books/[id]/volumes`）。
 - 真实 LLM 烟测：建书 → 设定 → 大纲 → 建章 → 流式生成 → 落库 → 检查 → 导出，链路可用。
 - 浏览器验证（人工 Playwright）：书架、三栏工作台、卷分组、批量操作、版本 diff、390px 响应式均通过；最近一次 AW 为 12/12。
@@ -170,7 +170,7 @@
 ### P2 · 体验与一致性
 
 5. **卷仍是自由文本**：无独立卷表，无法调整卷顺序、批量重排章节（保持章序）、保存卷简介/卷目标字数；卷统计目前只有章节数 / 总字数 / 定稿章数 / 定稿占比；卷改名匹配已兼容旧卷名首尾空白（`volume-match.js` 规范化后比较，历史脏卷名可一并改名 / 合并 / 清除），但仍不做大小写 / 中间空白 / 别名归并。
-6. **搜索能力偏弱**：LIKE 子串匹配，无分词/相关度/FTS5，上限 50 条；正文很长的作品搜索可能漏结果或排序不理想。
+6. **搜索仍是最小版**：已用 FTS5 + bm25 相关度（见上），但仍是前缀词条匹配、无中文分词优化 / 同义词 / 拼音；超长正文下仍可能漏检或排序不理想。
 7. **EPUB 仅最小可用**：无封面 / 卷封面 / 卷扉页；已支持卷级嵌套目录（卷为一级、章嵌套其下，未分卷章节平级，无卷时保持平铺）；ZIP 条目按规范区分（mimetype 为 stored，其余条目 deflate 压缩）；元数据仅限语言 zh-CN + 书籍 author（缺省回落 LingWen）/ summary（有则写入 dc:description），不支持自定义 ISBN / 简介页。
 8. **编辑器以 textarea 为主**：已支持 Markdown 预览（编辑 / 预览 / 分栏，见上）；仍无富文本、拼写检查、段落拖拽；10 万字以上单章的输入/滚动性能未做压测。
 9. **版本历史能力有限**：只存正文不存标题/卷；每章 20 条，支持为快照添加/修改/清空备注（≤50 字），列表支持按备注关键词（大小写不敏感）与来源筛选（`filterRevisions`，见上「版本历史」）；diff 支持「历史 vs 当前」或任选两版历史做 A/B 并排对比（见上「版本历史」）；仍无跨章节版本检索、无自动清理策略配置。
