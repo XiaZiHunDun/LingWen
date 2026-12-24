@@ -6,14 +6,22 @@ import {
   characterNameIndex,
   relationSummary,
 } from './character-relation.js';
+import {
+  DEFAULT_MEMORY_MAX_TIMELINE,
+  formatTimelineEventLine,
+  selectTimelineEventsForContext,
+} from './chapter-context-timeline.js';
 
-export const DEFAULT_MEMORY_MAX_CHARS = 1_200;
+export const DEFAULT_MEMORY_MAX_CHARS = 1_400;
 export const DEFAULT_MEMORY_MAX_CHARACTERS = 12;
 export const DEFAULT_MEMORY_MAX_RELATIONS = 8;
 export const DEFAULT_MEMORY_MAX_FORESHADOW = 8;
 
 /** 设定分类命中任一子串即视为「伏笔」类（去空白后包含匹配）。 */
 export const FORESHADOW_CATEGORY_MARKERS = ['伏笔', '未回收伏笔', '线索'];
+
+/** 分类含以下子串视为「已回收」，不再注入未回收伏笔清单（回到主设定块）。 */
+export const RESOLVED_FORESHADOW_MARKERS = ['已回收', '已兑现', '已揭示'];
 
 function toText(value) {
   return typeof value === 'string' ? value : '';
@@ -45,6 +53,22 @@ export function isForeshadowBibleCategory(category) {
 }
 
 /**
+ * @param {unknown} category
+ */
+export function isResolvedForeshadowBibleCategory(category) {
+  const normalized = toText(category).replace(/\s+/g, '');
+  if (normalized === '') return false;
+  return RESOLVED_FORESHADOW_MARKERS.some((marker) => normalized.includes(marker));
+}
+
+/**
+ * @param {unknown} category
+ */
+export function isUnresolvedForeshadowBibleCategory(category) {
+  return isForeshadowBibleCategory(category) && !isResolvedForeshadowBibleCategory(category);
+}
+
+/**
  * 伏笔类设定从设定集主注入中拆出，改由结构化记忆块呈现。
  *
  * @param {object[]} bible
@@ -55,7 +79,7 @@ export function partitionBibleByForeshadow(bible) {
   if (!Array.isArray(bible)) return { main, foreshadow };
   for (const item of bible) {
     if (item === null || typeof item !== 'object') continue;
-    if (isForeshadowBibleCategory(item.category)) foreshadow.push(item);
+    if (isUnresolvedForeshadowBibleCategory(item.category)) foreshadow.push(item);
     else main.push(item);
   }
   return { main, foreshadow };
@@ -172,11 +196,15 @@ function formatForeshadowLine(entry, lineLimit) {
  *   characters?: object[],
  *   relations?: object[],
  *   foreshadowEntries?: object[],
+ *   timelineEvents?: object[],
+ *   chapters?: object[],
+ *   currentChapter?: object | null,
  *   relevanceText?: string,
  *   maxChars?: number,
  *   maxCharacters?: number,
  *   maxRelations?: number,
  *   maxForeshadow?: number,
+ *   maxTimeline?: number,
  * }} [params]
  * @returns {{ key: 'memory', label: string, content: string, chars: number } | null}
  */
@@ -202,8 +230,19 @@ export function buildStructuredMemoryBlock(params = {}) {
       ? Math.floor(params.maxForeshadow)
       : DEFAULT_MEMORY_MAX_FORESHADOW;
   const foreshadowEntries = foreshadowSource.slice(0, foreshadowLimit);
+  const timelineIncluded = selectTimelineEventsForContext(
+    params.timelineEvents,
+    params.chapters,
+    params.currentChapter ?? null,
+    params.maxTimeline ?? DEFAULT_MEMORY_MAX_TIMELINE,
+  );
 
-  if (characters.length === 0 && relations.length === 0 && foreshadowEntries.length === 0) {
+  if (
+    characters.length === 0 &&
+    relations.length === 0 &&
+    foreshadowEntries.length === 0 &&
+    timelineIncluded.length === 0
+  ) {
     return null;
   }
 
@@ -221,6 +260,11 @@ export function buildStructuredMemoryBlock(params = {}) {
       `【人物关系】\n${relations.map((relation) => `- ${relationSummary(relation, nameIndex)}`).join('\n')}`,
     );
   }
+  if (timelineIncluded.length > 0) {
+    sections.push(
+      `【故事时间线（已发生）】\n${timelineIncluded.map((event) => formatTimelineEventLine(event, perLine)).join('\n')}`,
+    );
+  }
   if (foreshadowEntries.length > 0) {
     sections.push(
       `【未回收伏笔】\n${foreshadowEntries.map((entry) => formatForeshadowLine(entry, perLine)).join('\n')}`,
@@ -231,6 +275,12 @@ export function buildStructuredMemoryBlock(params = {}) {
   if (body.length > maxChars) {
     body = `${body.slice(0, maxChars - 1)}…`;
   }
-  const content = `【结构化记忆】\n${body}\n\n说明：人物与伏笔须与后文一致，勿提前写尽在本书尚未展开的伏笔。`;
-  return { key: 'memory', label: '结构化记忆', content, chars: content.length };
+  const content = `【结构化记忆】\n${body}\n\n说明：人物、时间线与伏笔须与后文一致，勿提前写尽尚未展开的伏笔。`;
+  return {
+    key: 'memory',
+    label: '结构化记忆',
+    content,
+    chars: content.length,
+    timelineCount: timelineIncluded.length,
+  };
 }

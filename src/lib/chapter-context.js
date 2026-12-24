@@ -574,6 +574,7 @@ function taskText(mode) {
  *   ftsQuery?: string | null,
  *   characters?: object[],
  *   characterRelations?: object[],
+ *   timelineEvents?: object[],
  * }} [input]
  * @returns {{
  *   blocks: Array<{ key: string, label: string, content: string, chars: number }>,
@@ -600,6 +601,7 @@ function assembleChapterContext(input, trimPlan) {
   const characterRelations = Array.isArray(source.characterRelations)
     ? source.characterRelations
     : [];
+  const timelineEvents = Array.isArray(source.timelineEvents) ? source.timelineEvents : [];
   const outlines = Array.isArray(source.outlines) ? source.outlines : [];
   const chapters = Array.isArray(source.chapters) ? source.chapters : [];
   const current =
@@ -758,6 +760,9 @@ function assembleChapterContext(input, trimPlan) {
           characters,
           relations: characterRelations,
           foreshadowEntries: foreshadowBible,
+          timelineEvents,
+          chapters,
+          currentChapter: current,
           relevanceText,
           maxChars: trimPlan.memoryMaxChars ?? DEFAULT_MEMORY_MAX_CHARS,
         });
@@ -769,6 +774,11 @@ function assembleChapterContext(input, trimPlan) {
       return status !== 'archived';
     }).length,
     foreshadowCount: foreshadowBible.length,
+    timelineTotal: timelineEvents.length,
+    timelineIncluded:
+      memoryBlock !== null && typeof memoryBlock.timelineCount === 'number'
+        ? memoryBlock.timelineCount
+        : 0,
     relationCount: characterRelations.length,
     injected: memoryInjected,
     chars: memoryInjected ? memoryBlock.chars : 0,

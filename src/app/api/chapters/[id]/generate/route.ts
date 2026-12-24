@@ -10,6 +10,7 @@ import {
   listCharacters,
   listChapters,
   listOutlines,
+  listTimelineEvents,
   logLlm,
   pruneChapterRevisions,
   updateChapter,
@@ -123,6 +124,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
 
     const characters = bookId === null ? [] : listCharacters(bookId);
     const characterRelations = bookId === null ? [] : listCharacterRelations(bookId);
+    const timelineEvents = bookId === null ? [] : listTimelineEvents(bookId);
 
     const context = selectChapterContext({
       book,
@@ -131,6 +133,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       chapters,
       characters,
       characterRelations,
+      timelineEvents,
       currentChapter: chapter,
       existingContent,
       targetWords: programTargetWords,

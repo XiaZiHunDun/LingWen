@@ -87,3 +87,13 @@ test('EXCLUDABLE_BLOCK_KEYS 含 memory', () => {
 test('buildStructuredMemoryBlock 无内容返回 null', () => {
   assert.equal(buildStructuredMemoryBlock({ characters: [], foreshadowEntries: [] }), null);
 });
+
+test('partitionBibleByForeshadow 排除已回收分类', () => {
+  const { main, foreshadow } = partitionBibleByForeshadow([
+    { category: '已揭示伏笔', title: 'A' },
+    { category: '伏笔', title: 'B' },
+  ]);
+  assert.equal(main.length, 1);
+  assert.equal(foreshadow.length, 1);
+  assert.equal(main[0].title, 'A');
+});

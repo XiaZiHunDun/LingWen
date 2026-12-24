@@ -8,6 +8,7 @@ import {
   listCharacters,
   listChapters,
   listOutlines,
+  listTimelineEvents,
 } from '@/lib/repo.js';
 import { loadFtsRecallForChapterContext } from '@/lib/search-fts-recall.js';
 import { resolveContextCharLimit } from '@/lib/chapter-context-budget.js';
@@ -76,6 +77,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
 
     const characters = bookId === null ? [] : listCharacters(bookId);
     const characterRelations = bookId === null ? [] : listCharacterRelations(bookId);
+    const timelineEvents = bookId === null ? [] : listTimelineEvents(bookId);
 
     const context = selectChapterContext({
       book,
@@ -84,6 +86,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       chapters,
       characters,
       characterRelations,
+      timelineEvents,
       currentChapter: chapter,
       existingContent: typeof chapter.content === 'string' ? chapter.content : '',
       targetWords,
