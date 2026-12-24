@@ -13,7 +13,7 @@ import {
 } from '@/lib/repo.js';
 import { countWords } from '@/lib/wordcount.js';
 import { chatStream, isLlmConfigured, LlmError } from '@/lib/llm.js';
-import { normalizeExcludeKeys, selectChapterContext } from '@/lib/chapter-context.js';
+import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
 
 /** 默认目标字数。 */
 const DEFAULT_TARGET_WORDS = 1200;
@@ -118,6 +118,10 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       instruction,
       // exclude：数组或逗号分隔字符串（兼容 query 风格写法），非法值静默忽略。
       excludeKeys: normalizeExcludeKeys(body.exclude),
+      pinBibleIds: normalizeIdList(body.pinBible),
+      excludeBibleIds: normalizeIdList(body.excludeBible),
+      pinChapterIds: normalizeIdList(body.pinChapter),
+      excludeChapterIds: normalizeIdList(body.excludeChapter),
     });
     const userPrompt = context.promptText;
 

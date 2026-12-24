@@ -50,6 +50,40 @@ const ELLIPSIS = '…';
  * @param {unknown} value
  * @returns {string[]} 去重后的合法 key 数组（无法识别时返回 []）
  */
+/**
+ * 归一化正整数 id 列表（置顶/排除设定条、章节条）。
+ * 接受数组、逗号分隔字符串；去重并保留首见顺序；非法元素静默忽略。
+ *
+ * @param {unknown} value
+ * @returns {number[]}
+ */
+export function normalizeIdList(value) {
+  const pieces = [];
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      if (typeof item === 'number' && Number.isInteger(item) && item > 0) {
+        pieces.push(String(item));
+        continue;
+      }
+      if (typeof item === 'string') pieces.push(...item.split(','));
+    }
+  } else if (typeof value === 'string') {
+    pieces.push(...value.split(','));
+  } else {
+    return [];
+  }
+  const ids = [];
+  for (const piece of pieces) {
+    const raw = piece.trim();
+    if (!/^\d+$/.test(raw)) continue;
+    const parsed = Number(raw);
+    if (!Number.isSafeInteger(parsed) || parsed <= 0) continue;
+    if (ids.includes(parsed)) continue;
+    ids.push(parsed);
+  }
+  return ids;
+}
+
 export function normalizeExcludeKeys(value) {
   const pieces = [];
   if (Array.isArray(value)) {
@@ -273,10 +307,33 @@ function rankBibleItems(bible, relevanceText) {
  * @param {object} limits
  * @returns {{ block: object | null, included: number, mentioned: number }}
  */
+/**
+ * 设定集：先去掉 exclude，再按 pinIds 顺序置顶，最后截断 maxBibleItems。
+ *
+ * @param {Array<{ item: object, score: number, index: number }>} ranked
+ * @param {number[]} pinIds
+ * @param {number[]} excludeIds
+ * @param {object} limits
+ */
+function applyBibleSelection(ranked, pinIds, excludeIds, limits) {
+  const excludeSet = new Set(excludeIds);
+  const pinOrder = new Map(pinIds.map((id, index) => [id, index]));
+  const pinned = [];
+  const rest = [];
+  for (const entry of ranked) {
+    const itemId = idOf(entry.item);
+    if (excludeSet.has(itemId)) continue;
+    if (pinOrder.has(itemId)) pinned.push(entry);
+    else rest.push(entry);
+  }
+  pinned.sort((a, b) => pinOrder.get(idOf(a.item)) - pinOrder.get(idOf(b.item)));
+  return [...pinned, ...rest].slice(0, limits.maxBibleItems);
+}
+
 function buildBibleBlock(ranked, limits) {
   const lines = [];
   let mentioned = 0;
-  for (const entry of ranked.slice(0, limits.maxBibleItems)) {
+  for (const entry of ranked) {
     const item = entry.item;
     const category = toText(item?.category).trim();
     const title = toText(item?.title).trim();
@@ -332,6 +389,40 @@ function buildPreviousBlock(previousChapter, earlier, limits, stats) {
     }
   }
   return makeBlock('previous', '前情提要', lines.join('\n'));
+}
+
+/**
+ * 根据置顶/排除规则选出上一章与更早章节列表。
+ *
+ * @param {object[]} before 当前章之前的章节（已排序）
+ * @param {object} limits
+ * @param {number[]} pinChapterIds
+ * @param {number[]} excludeChapterIds
+ */
+function resolvePreviousAndEarlier(before, limits, pinChapterIds, excludeChapterIds) {
+  const excludeSet = new Set(excludeChapterIds);
+  const pinOrder = new Map(pinChapterIds.map((id, index) => [id, index]));
+  const filtered = before.filter((chapter) => !excludeSet.has(idOf(chapter)));
+  const previousChapter = filtered.length > 0 ? filtered[filtered.length - 1] : null;
+  const allEarlier =
+    filtered.length > 1 ? filtered.slice(0, filtered.length - 1) : [];
+  let earlier =
+    allEarlier.length > limits.maxEarlierChapters
+      ? allEarlier.slice(allEarlier.length - limits.maxEarlierChapters)
+      : allEarlier.slice();
+  const earlierIds = new Set(earlier.map((chapter) => idOf(chapter)));
+  for (const pinId of pinChapterIds) {
+    if (excludeSet.has(pinId)) continue;
+    if (previousChapter !== null && idOf(previousChapter) === pinId) continue;
+    const chapter = allEarlier.find((item) => idOf(item) === pinId);
+    if (chapter === undefined) continue;
+    if (!earlierIds.has(pinId)) {
+      earlier.push(chapter);
+      earlierIds.add(pinId);
+    }
+  }
+  earlier.sort((a, b) => seqOf(a) - seqOf(b) || idOf(a) - idOf(b));
+  return { previousChapter, earlier, allEarlier, filteredBefore: filtered };
 }
 
 /**
@@ -409,6 +500,10 @@ function taskText(mode) {
  *   mode?: 'append' | 'replace',
  *   instruction?: string,
  *   excludeKeys?: string[],
+ *   pinBibleIds?: number[],
+ *   excludeBibleIds?: number[],
+ *   pinChapterIds?: number[],
+ *   excludeChapterIds?: number[],
  *   limits?: object,
  * }} [input]
  * @returns {{
@@ -435,6 +530,14 @@ export function selectChapterContext(input = {}) {
   // 手动排除的块：只影响 blocks / promptText；stats 口径保持不变。
   // 未知 key、非字符串元素、整体非数组都静默忽略（title/task/target/instruction 永不可排除）。
   const excludedKeys = new Set(normalizeExcludeKeys(source.excludeKeys));
+  const pinBibleIds = normalizeIdList(source.pinBibleIds);
+  const excludeBibleIds = normalizeIdList(source.excludeBibleIds);
+  const pinChapterIds = normalizeIdList(source.pinChapterIds);
+  const excludeChapterIds = normalizeIdList(source.excludeChapterIds);
+  const pinBibleSet = new Set(pinBibleIds);
+  const excludeBibleSet = new Set(excludeBibleIds);
+  const pinChapterSet = new Set(pinChapterIds);
+  const excludeChapterSet = new Set(excludeChapterIds);
 
   // 复制后排序，绝不动入参。
   const sorted = chapters.slice().sort((a, b) => {
@@ -442,12 +545,15 @@ export function selectChapterContext(input = {}) {
     return bySeq !== 0 ? bySeq : idOf(a) - idOf(b);
   });
   const before = chaptersBefore(sorted, current);
-  const previousChapter = before.length > 0 ? before[before.length - 1] : null;
-  const allEarlier = before.length > 1 ? before.slice(0, before.length - 1) : [];
-  const earlier =
-    allEarlier.length > limits.maxEarlierChapters
-      ? allEarlier.slice(allEarlier.length - limits.maxEarlierChapters)
-      : allEarlier;
+  const resolved = resolvePreviousAndEarlier(
+    before,
+    limits,
+    pinChapterIds,
+    excludeChapterIds,
+  );
+  const previousChapter = resolved.previousChapter;
+  const earlier = resolved.earlier;
+  const allEarlier = resolved.allEarlier;
 
   const stats = {
     hasPreviousTail: false,
@@ -460,13 +566,48 @@ export function selectChapterContext(input = {}) {
   // 设定相关性排序后截断：命中的设定前移，未命中保持原有顺序（稳定排序）。
   const currentOutline = findOutlineForChapter(outlines, current);
   const relevanceText = buildRelevanceText(current, currentOutline, previousChapter, instruction);
-  const bibleResult = buildBibleBlock(rankBibleItems(bible, relevanceText), limits);
+  const rankedBible = rankBibleItems(bible, relevanceText);
+  const selectedBible = applyBibleSelection(
+    rankedBible,
+    pinBibleIds,
+    excludeBibleIds,
+    limits,
+  );
+  const selectedBibleIds = new Set(selectedBible.map((entry) => idOf(entry.item)));
+  const bibleResult = buildBibleBlock(selectedBible, limits);
   // bible 被 exclude（或整块为空）时注入数 / 命中数记 0，总数与省略数仍按全量口径统计。
   const bibleInjected = !excludedKeys.has('bible') && bibleResult.included > 0;
   stats.bibleTotal = bible.length;
   stats.bibleIncluded = bibleInjected ? bibleResult.included : 0;
   stats.bibleMentioned = bibleInjected ? bibleResult.mentioned : 0;
   stats.bibleOmitted = bible.length - stats.bibleIncluded;
+  stats.bibleItems = bible.map((item) => {
+    const itemId = idOf(item);
+    const title = toText(item?.title).trim() || `设定 ${itemId}`;
+    const excluded = excludeBibleSet.has(itemId);
+    const pinned = pinBibleSet.has(itemId);
+    const included = !excluded && selectedBibleIds.has(itemId);
+    const scored = rankedBible.find((entry) => idOf(entry.item) === itemId);
+    return {
+      id: itemId,
+      title,
+      excluded,
+      pinned,
+      included,
+      mentioned: included && (scored?.score ?? 0) > 0,
+    };
+  });
+  stats.chapterItems = before.map((chapter) => {
+    const chapterId = idOf(chapter);
+    const title = chapterLabel(chapter);
+    const excluded = excludeChapterSet.has(chapterId);
+    const pinned = pinChapterSet.has(chapterId);
+    const isPrevious = previousChapter !== null && idOf(previousChapter) === chapterId;
+    const inEarlier = earlier.some((item) => idOf(item) === chapterId);
+    const included = !excluded && (isPrevious || inEarlier);
+    const role = isPrevious ? 'previous' : inEarlier ? 'earlier' : 'omitted';
+    return { id: chapterId, title, role, excluded, pinned, included };
+  });
 
   const candidates = [
     buildBookBlock(book, limits),

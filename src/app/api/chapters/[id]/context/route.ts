@@ -1,7 +1,7 @@
 import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
 import { getBook, getChapter, listBible, listChapters, listOutlines } from '@/lib/repo.js';
-import { normalizeExcludeKeys, selectChapterContext } from '@/lib/chapter-context.js';
+import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
 
 /** 解析路由段的 id：必须是整数，否则返回 null（调用方回 400）。 */
 function parseId(raw: string): number | null {
@@ -48,6 +48,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const instruction = url.searchParams.get('instruction') ?? '';
     // getAll 保留重复参数，normalizeExcludeKeys 自己处理逗号与去重、非法 key 静默忽略。
     const excludeKeys = normalizeExcludeKeys(url.searchParams.getAll('exclude'));
+    const pinBibleIds = normalizeIdList(url.searchParams.get('pinBible'));
+    const excludeBibleIds = normalizeIdList(url.searchParams.get('excludeBible'));
+    const pinChapterIds = normalizeIdList(url.searchParams.get('pinChapter'));
+    const excludeChapterIds = normalizeIdList(url.searchParams.get('excludeChapter'));
 
     const context = selectChapterContext({
       book,
@@ -60,6 +64,10 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       mode,
       instruction,
       excludeKeys,
+      pinBibleIds,
+      excludeBibleIds,
+      pinChapterIds,
+      excludeChapterIds,
     });
 
     return NextResponse.json({

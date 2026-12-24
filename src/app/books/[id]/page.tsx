@@ -555,6 +555,22 @@ export default function BookDetailPage() {
     blocks: Array<{ key: string; label: string; chars: number }>;
     promptText: string;
     bibleStats: { bibleTotal: number; bibleIncluded: number; bibleMentioned: number };
+    bibleItems: Array<{
+      id: number;
+      title: string;
+      excluded: boolean;
+      pinned: boolean;
+      included: boolean;
+      mentioned: boolean;
+    }>;
+    chapterItems: Array<{
+      id: number;
+      title: string;
+      role: string;
+      excluded: boolean;
+      pinned: boolean;
+      included: boolean;
+    }>;
   } | null>(null);
   // 可排除块固定选项（key 与 chapter-context 的 EXCLUDABLE_BLOCK_KEYS 一致）。
   // 勾选框语义是「包含」：未勾选的 key 进 contextExclude，随预览 / 生成一起提交。
@@ -566,14 +582,38 @@ export default function BookDetailPage() {
     { key: 'existing', label: '衔接正文' },
   ];
   const [contextExclude, setContextExclude] = useState<string[]>([]);
+  const [contextPinBible, setContextPinBible] = useState<number[]>([]);
+  const [contextExcludeBible, setContextExcludeBible] = useState<number[]>([]);
+  const [contextPinChapter, setContextPinChapter] = useState<number[]>([]);
+  const [contextExcludeChapter, setContextExcludeChapter] = useState<number[]>([]);
   const contextAbortRef = useRef<AbortController | null>(null);
   const contextSeqRef = useRef(0);
 
+  type ContextPreviewQuery = {
+    exclude: string[];
+    pinBible: number[];
+    excludeBible: number[];
+    pinChapter: number[];
+    excludeChapter: number[];
+  };
+
+  const currentContextPreviewQuery = (): ContextPreviewQuery => ({
+    exclude: contextExclude,
+    pinBible: contextPinBible,
+    excludeBible: contextExcludeBible,
+    pinChapter: contextPinChapter,
+    excludeChapter: contextExcludeChapter,
+  });
+
+  const joinIdParams = (params: URLSearchParams, key: string, ids: number[]) => {
+    if (ids.length > 0) params.set(key, ids.join(','));
+  };
+
   /**
-   * 拉一次上下文预览（带当前排除列表）。
+   * 拉一次上下文预览（块级排除 + 设定/章节条目的置顶与排除）。
    * 请求期间再次触发会中止上一次请求并让旧响应失效（seq 校验），避免旧响应覆盖新响应。
    */
-  const loadContextPreview = (exclude: string[]) => {
+  const loadContextPreview = (query: ContextPreviewQuery) => {
     const chapterId = selectedId;
     if (chapterId === null) return;
     contextAbortRef.current?.abort();
@@ -587,7 +627,11 @@ export default function BookDetailPage() {
     params.set('targetWords', targetWords);
     params.set('mode', mode);
     if (instruction.trim() !== '') params.set('instruction', instruction.trim());
-    if (exclude.length > 0) params.set('exclude', exclude.join(','));
+    if (query.exclude.length > 0) params.set('exclude', query.exclude.join(','));
+    joinIdParams(params, 'pinBible', query.pinBible);
+    joinIdParams(params, 'excludeBible', query.excludeBible);
+    joinIdParams(params, 'pinChapter', query.pinChapter);
+    joinIdParams(params, 'excludeChapter', query.excludeChapter);
     void fetch(`/api/chapters/${chapterId}/context?${params.toString()}`, {
       signal: controller.signal,
     })
@@ -601,12 +645,79 @@ export default function BookDetailPage() {
             bibleTotal?: number;
             bibleIncluded?: number;
             bibleMentioned?: number;
+            bibleItems?: Array<{
+              id?: number;
+              title?: string;
+              excluded?: boolean;
+              pinned?: boolean;
+              included?: boolean;
+              mentioned?: boolean;
+            }>;
+            chapterItems?: Array<{
+              id?: number;
+              title?: string;
+              role?: string;
+              excluded?: boolean;
+              pinned?: boolean;
+              included?: boolean;
+            }>;
           };
         };
       })
       .then((data) => {
         if (contextSeqRef.current !== seq) return;
         const num = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : 0);
+        const bool = (value: unknown) => value === true;
+        const mapBibleItems = () => {
+          if (!Array.isArray(data.stats?.bibleItems)) return [];
+          const out: Array<{
+            id: number;
+            title: string;
+            excluded: boolean;
+            pinned: boolean;
+            included: boolean;
+            mentioned: boolean;
+          }> = [];
+          for (const row of data.stats.bibleItems) {
+            if (row === null || typeof row !== 'object') continue;
+            const id = num(row.id);
+            if (id <= 0) continue;
+            out.push({
+              id,
+              title: typeof row.title === 'string' ? row.title : `设定 ${id}`,
+              excluded: bool(row.excluded),
+              pinned: bool(row.pinned),
+              included: bool(row.included),
+              mentioned: bool(row.mentioned),
+            });
+          }
+          return out;
+        };
+        const mapChapterItems = () => {
+          if (!Array.isArray(data.stats?.chapterItems)) return [];
+          const out: Array<{
+            id: number;
+            title: string;
+            role: string;
+            excluded: boolean;
+            pinned: boolean;
+            included: boolean;
+          }> = [];
+          for (const row of data.stats.chapterItems) {
+            if (row === null || typeof row !== 'object') continue;
+            const id = num(row.id);
+            if (id <= 0) continue;
+            out.push({
+              id,
+              title: typeof row.title === 'string' ? row.title : `章节 ${id}`,
+              role: typeof row.role === 'string' ? row.role : 'omitted',
+              excluded: bool(row.excluded),
+              pinned: bool(row.pinned),
+              included: bool(row.included),
+            });
+          }
+          return out;
+        };
         setContextPreview({
           totalChars: typeof data.totalChars === 'number' ? data.totalChars : 0,
           blocks: Array.isArray(data.blocks) ? data.blocks : [],
@@ -616,6 +727,8 @@ export default function BookDetailPage() {
             bibleIncluded: num(data.stats?.bibleIncluded),
             bibleMentioned: num(data.stats?.bibleMentioned),
           },
+          bibleItems: mapBibleItems(),
+          chapterItems: mapChapterItems(),
         });
       })
       .catch(() => {
@@ -626,6 +739,59 @@ export default function BookDetailPage() {
         if (contextSeqRef.current === seq) setContextLoading(false);
       });
   };
+
+  useEffect(() => {
+    setContextPinBible([]);
+    setContextExcludeBible([]);
+    setContextPinChapter([]);
+    setContextExcludeChapter([]);
+    setContextPreview(null);
+  }, [selectedId]);
+
+  const applyContextBiblePin = (id: number, nextPinned: boolean) => {
+    const query = currentContextPreviewQuery();
+    const pinBible = nextPinned
+      ? [...query.pinBible.filter((item) => item !== id), id]
+      : query.pinBible.filter((item) => item !== id);
+    const excludeBible = query.excludeBible.filter((item) => item !== id);
+    setContextPinBible(pinBible);
+    setContextExcludeBible(excludeBible);
+    loadContextPreview({ ...query, pinBible, excludeBible });
+  };
+
+  const applyContextBibleExclude = (id: number, nextExcluded: boolean) => {
+    const query = currentContextPreviewQuery();
+    const excludeBible = nextExcluded
+      ? [...query.excludeBible.filter((item) => item !== id), id]
+      : query.excludeBible.filter((item) => item !== id);
+    const pinBible = query.pinBible.filter((item) => item !== id);
+    setContextExcludeBible(excludeBible);
+    setContextPinBible(pinBible);
+    loadContextPreview({ ...query, pinBible, excludeBible });
+  };
+
+  const applyContextChapterPin = (id: number, nextPinned: boolean) => {
+    const query = currentContextPreviewQuery();
+    const pinChapter = nextPinned
+      ? [...query.pinChapter.filter((item) => item !== id), id]
+      : query.pinChapter.filter((item) => item !== id);
+    const excludeChapter = query.excludeChapter.filter((item) => item !== id);
+    setContextPinChapter(pinChapter);
+    setContextExcludeChapter(excludeChapter);
+    loadContextPreview({ ...query, pinChapter, excludeChapter });
+  };
+
+  const applyContextChapterExclude = (id: number, nextExcluded: boolean) => {
+    const query = currentContextPreviewQuery();
+    const excludeChapter = nextExcluded
+      ? [...query.excludeChapter.filter((item) => item !== id), id]
+      : query.excludeChapter.filter((item) => item !== id);
+    const pinChapter = query.pinChapter.filter((item) => item !== id);
+    setContextExcludeChapter(excludeChapter);
+    setContextPinChapter(pinChapter);
+    loadContextPreview({ ...query, pinChapter, excludeChapter });
+  };
+
   const genRunningRef = useRef(false);
   const lastAutoSummaryRef = useRef<number | null>(null);
 
@@ -2330,7 +2496,14 @@ export default function BookDetailPage() {
       const res = await fetch(`/api/chapters/${chapterId}/generate`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...body, exclude: contextExclude }),
+        body: JSON.stringify({
+          ...body,
+          exclude: contextExclude,
+          pinBible: contextPinBible,
+          excludeBible: contextExcludeBible,
+          pinChapter: contextPinChapter,
+          excludeChapter: contextExcludeChapter,
+        }),
         signal: controller.signal,
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
@@ -4653,7 +4826,7 @@ export default function BookDetailPage() {
                     onClick={() => {
                       const next = !contextOpen;
                       setContextOpen(next);
-                      if (next) loadContextPreview(contextExclude);
+                      if (next) loadContextPreview(currentContextPreviewQuery());
                     }}
                   >
                     {contextOpen ? '收起本次上下文' : '本次上下文'}
@@ -4696,7 +4869,7 @@ export default function BookDetailPage() {
                                   ? [...contextExclude, option.key]
                                   : contextExclude.filter((key) => key !== option.key);
                                 setContextExclude(nextExclude);
-                                loadContextPreview(nextExclude);
+                                loadContextPreview({ ...currentContextPreviewQuery(), exclude: nextExclude });
                               }}
                             />
                             <span style={{ minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis' }}>
@@ -4733,6 +4906,110 @@ export default function BookDetailPage() {
                           >
                             {`设定 ${contextPreview.bibleStats.bibleIncluded}/${contextPreview.bibleStats.bibleTotal} 条 · 其中 ${contextPreview.bibleStats.bibleMentioned} 条与本章相关`}
                           </p>
+                        ) : null}
+                        {contextPreview.bibleItems.length > 0 ? (
+                          <div className="context-item-list" style={{ marginBottom: 8, fontSize: 12 }}>
+                            <p className="muted" style={{ margin: '0 0 4px' }}>
+                              设定条目（置顶优先注入 · 排除则不注入）
+                            </p>
+                            <ul style={{ margin: 0, paddingLeft: 0, listStyle: 'none' }}>
+                              {contextPreview.bibleItems.map((item) => (
+                                <li
+                                  key={`bible-${item.id}`}
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    gap: '4px 8px',
+                                    alignItems: 'center',
+                                    marginBottom: 4,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      flex: '1 1 120px',
+                                      minWidth: 0,
+                                      opacity: item.included ? 1 : 0.55,
+                                    }}
+                                  >
+                                    {item.title}
+                                    {item.pinned ? ' · 置顶' : ''}
+                                    {item.excluded ? ' · 已排除' : ''}
+                                    {item.included && item.mentioned ? ' · 相关' : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className={item.pinned ? 'seg-btn active' : 'seg-btn'}
+                                    aria-pressed={item.pinned}
+                                    onClick={() => applyContextBiblePin(item.id, !item.pinned)}
+                                  >
+                                    置顶
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={item.excluded ? 'seg-btn active' : 'seg-btn'}
+                                    aria-pressed={item.excluded}
+                                    onClick={() => applyContextBibleExclude(item.id, !item.excluded)}
+                                  >
+                                    排除
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
+                        {contextPreview.chapterItems.length > 0 ? (
+                          <div className="context-item-list" style={{ marginBottom: 8, fontSize: 12 }}>
+                            <p className="muted" style={{ margin: '0 0 4px' }}>
+                              前文章节（上一章结尾 + 更早摘要；置顶可拉回窗口外章节）
+                            </p>
+                            <ul style={{ margin: 0, paddingLeft: 0, listStyle: 'none' }}>
+                              {contextPreview.chapterItems.map((item) => (
+                                <li
+                                  key={`chapter-${item.id}`}
+                                  style={{
+                                    display: 'flex',
+                                    flexWrap: 'wrap',
+                                    gap: '4px 8px',
+                                    alignItems: 'center',
+                                    marginBottom: 4,
+                                  }}
+                                >
+                                  <span
+                                    style={{
+                                      flex: '1 1 140px',
+                                      minWidth: 0,
+                                      opacity: item.included ? 1 : 0.55,
+                                    }}
+                                  >
+                                    {item.title}
+                                    {item.role === 'previous'
+                                      ? ' · 上一章'
+                                      : item.role === 'earlier'
+                                        ? ' · 更早'
+                                        : ' · 未注入'}
+                                    {item.pinned ? ' · 置顶' : ''}
+                                    {item.excluded ? ' · 已排除' : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    className={item.pinned ? 'seg-btn active' : 'seg-btn'}
+                                    aria-pressed={item.pinned}
+                                    onClick={() => applyContextChapterPin(item.id, !item.pinned)}
+                                  >
+                                    置顶
+                                  </button>
+                                  <button
+                                    type="button"
+                                    className={item.excluded ? 'seg-btn active' : 'seg-btn'}
+                                    aria-pressed={item.excluded}
+                                    onClick={() => applyContextChapterExclude(item.id, !item.excluded)}
+                                  >
+                                    排除
+                                  </button>
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
                         ) : null}
                         <pre
                           style={{
