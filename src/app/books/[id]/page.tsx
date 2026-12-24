@@ -3,11 +3,12 @@
 import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams, useRouter } from 'next/navigation';
-import { filterBibleItems, collectBibleCategories } from '../../../lib/bible-filter.js';
+import { filterBibleEntries, collectBibleCategories } from '../../../lib/bible-filter.js';
 import { formatVolumeStat, groupChaptersByVolume } from '../../../lib/volume-stats.js';
 import { DIFF_LINE_LIMIT, diffLines } from '../../../lib/chapter-revision-diff.js';
 import { filterRevisions } from '../../../lib/revision-filter.js';
 import { filterChapters } from '../../../lib/chapter-filter.js';
+import { filterOutlineEntries } from '../../../lib/outline-filter.js';
 import {
   CHARACTER_STATUSES,
   characterFormValues,
@@ -434,6 +435,9 @@ export default function BookDetailPage() {
   const [outlineBusyKey, setOutlineBusyKey] = useState<string | null>(null);
   // 保存大纲时是否同步更新已建章节的标题（默认不勾；仅编辑已有大纲时可用）。
   const [syncChapterTitles, setSyncChapterTitles] = useState(false);
+  // 大纲筛选：关键词 + 层级（大纲扁平列表，层级即条目序号 seq）
+  const [outlineQuery, setOutlineQuery] = useState('');
+  const [outlineFilterLevel, setOutlineFilterLevel] = useState('');
   const outlineDraftSeq = useRef(0);
 
   // 设定集：列表 + 新增表单
@@ -1159,6 +1163,33 @@ export default function BookDetailPage() {
     }
   };
 
+  // 大纲筛选：下拉里可选的层级（当前大纲已有条目的 seq，去重升序）。
+  const outlineLevelOptions = useMemo(() => {
+    const seqs = new Set<number>();
+    for (const row of outlineRows) {
+      if (typeof row.seq === 'number' && Number.isInteger(row.seq) && row.seq > 0) {
+        seqs.add(row.seq);
+      }
+    }
+    return [...seqs].sort((a, b) => a - b);
+  }, [outlineRows]);
+
+  // 大纲筛选：搜索 + 层级叠加，正在编辑的那条始终保留（只影响展示，不动保存 / 删除 / 建章）。
+  const outlineFilterMatched = useMemo(
+    () => filterOutlineEntries(outlineRows, { query: outlineQuery, level: outlineFilterLevel }),
+    [outlineRows, outlineQuery, outlineFilterLevel],
+  );
+  const filteredOutlineRows = useMemo(() => {
+    if (editingOutlineKey === null) return outlineFilterMatched;
+    if (outlineFilterMatched.some((row) => row.key === editingOutlineKey)) return outlineFilterMatched;
+    const editing = outlineRows.find((row) => row.key === editingOutlineKey);
+    return editing === undefined ? outlineFilterMatched : [...outlineFilterMatched, editing];
+  }, [outlineRows, outlineFilterMatched, editingOutlineKey]);
+  // 编辑中的条目是否因不匹配筛选而被「钉住」（用于给一句提示）。
+  const outlineEditingPinned =
+    editingOutlineKey !== null &&
+    !outlineFilterMatched.some((row) => row.key === editingOutlineKey);
+
   /** 进入某条大纲的编辑态，把当前值拷进草稿。 */
   const handleStartEditOutline = (row: OutlineRow) => {
     setEditingOutlineKey(row.key);
@@ -1667,7 +1698,7 @@ export default function BookDetailPage() {
   // 设定集筛选：搜索 + 分类叠加，正在编辑的那条始终保留（只影响展示）
   const bibleCategories = useMemo(() => collectBibleCategories(bible), [bible]);
   const filteredBible = useMemo(() => {
-    const matched = filterBibleItems(bible, {
+    const matched = filterBibleEntries(bible, {
       query: bibleQuery,
       category: bibleFilterCategory,
     });
@@ -3214,6 +3245,15 @@ export default function BookDetailPage() {
           >
             导出 EPUB
           </a>
+          <a
+            className="btn btn-ghost"
+            href={`/api/books/${bookId}/export/bundle?format=zip${exportAppendixQuery}`}
+            target="_blank"
+            rel="noreferrer"
+            title="导出整本书为多文件 Markdown 包（ZIP：README 索引 + 每章独立 .md，含所选附录）"
+          >
+            导出 MD 包（ZIP）
+          </a>
           <a className="btn btn-ghost" href={`/api/books/${bookId}/export/json`} download>
             导出 JSON
           </a>
@@ -3478,11 +3518,84 @@ export default function BookDetailPage() {
             ) : null}
             {batchError !== null ? <p className="muted">续写出错：{batchError}</p> : null}
           </div>
+          {outlineRows.length > 0 ? (
+            <div
+              style={{
+                display: 'flex',
+                flexWrap: 'wrap',
+                gap: 8,
+                alignItems: 'center',
+                minWidth: 0,
+                maxWidth: '100%',
+              }}
+            >
+              <input
+                className="input"
+                type="search"
+                aria-label="搜索大纲"
+                placeholder="搜索标题 / 摘要"
+                value={outlineQuery}
+                onChange={(e) => setOutlineQuery(e.target.value)}
+                style={{ flex: '1 1 160px', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
+              />
+              <select
+                className="input"
+                aria-label="按层级筛选大纲"
+                value={outlineFilterLevel}
+                onChange={(e) => setOutlineFilterLevel(e.target.value)}
+                style={{ flex: '0 1 150px', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
+              >
+                <option value="">全部层级</option>
+                <optgroup label="指定层级">
+                  {outlineLevelOptions.map((seq) => (
+                    <option key={`exact-${seq}`} value={String(seq)}>
+                      {`第 ${seq} 条`}
+                    </option>
+                  ))}
+                </optgroup>
+                {outlineLevelOptions.some((seq) => seq > 1) ? (
+                  <optgroup label="最小层级（阈值）">
+                    {outlineLevelOptions
+                      .filter((seq) => seq > 1)
+                      .map((seq) => (
+                        <option key={`min-${seq}`} value={`>=${seq}`}>
+                          {`第 ${seq} 条及之后`}
+                        </option>
+                      ))}
+                  </optgroup>
+                ) : null}
+              </select>
+              <span className="muted" style={{ fontSize: 13 }}>
+                {`显示 ${filteredOutlineRows.length} / ${outlineRows.length} 条`}
+              </span>
+              {outlineEditingPinned ? (
+                <span className="muted" style={{ fontSize: 13 }}>
+                  正在编辑的条目始终展示
+                </span>
+              ) : null}
+            </div>
+          ) : null}
           {outlineRows.length === 0 ? (
             <p className="empty">还没有大纲</p>
+          ) : filteredOutlineRows.length === 0 ? (
+            <div className="stack">
+              <p className="empty">
+                {`无匹配大纲：没有找到符合当前筛选条件的大纲条目（共 ${outlineRows.length} 条）`}
+              </p>
+              <button
+                type="button"
+                className="btn"
+                onClick={() => {
+                  setOutlineQuery('');
+                  setOutlineFilterLevel('');
+                }}
+              >
+                清空筛选
+              </button>
+            </div>
           ) : (
             <div className="stack">
-              {outlineRows.map((row) => (
+              {filteredOutlineRows.map((row) => (
                 <div className="outline-item" key={row.key}>
                   <div className="toolbar" style={{ justifyContent: 'flex-start' }}>
                     <input
@@ -5290,7 +5403,7 @@ export default function BookDetailPage() {
                 className="input"
                 type="search"
                 aria-label="搜索设定"
-                placeholder="搜索标题 / 内容 / 分类 / 别名"
+                placeholder="搜索标题 / 内容 / 标签"
                 value={bibleQuery}
                 onChange={(e) => setBibleQuery(e.target.value)}
                 style={{ flex: '1 1 160px', minWidth: 0, maxWidth: '100%', boxSizing: 'border-box' }}
@@ -5318,7 +5431,9 @@ export default function BookDetailPage() {
             <p className="empty">还没有设定</p>
           ) : filteredBible.length === 0 ? (
             <div className="stack">
-              <p className="empty">没有匹配的设定</p>
+              <p className="empty">
+                {`无匹配设定：没有找到符合当前筛选条件的设定（共 ${bible.length} 条）`}
+              </p>
               <button
                 type="button"
                 className="btn"
