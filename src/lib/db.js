@@ -251,6 +251,8 @@ function migrate(db) {
   ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');
+  ensureColumn(db, 'books', 'rollup_summary', 'TEXT');
+  ensureColumn(db, 'books', 'rollup_meta', 'TEXT');
   // chapter_revisions.note：版本备注（可空，≤50 字），老库在此自动补列，既有数据 note 为 NULL。
   ensureColumn(db, 'chapter_revisions', 'note', 'TEXT');
   ensureSearchFtsSchema(db);

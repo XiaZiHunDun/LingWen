@@ -31,11 +31,23 @@ function fixture() {
   };
 }
 
-const ALL_KEYS = ['book', 'bible', 'previous', 'outline', 'title', 'existing', 'target', 'task', 'instruction'];
+const ALL_KEYS = [
+  'book',
+  'rollup',
+  'bible',
+  'previous',
+  'outline',
+  'title',
+  'existing',
+  'target',
+  'task',
+  'instruction',
+];
 
-test('normalizeExcludeKeys：固定可排除 key 集合为 5 项', () => {
+test('normalizeExcludeKeys：固定可排除 key 集合为 7 项', () => {
   assert.deepEqual([...EXCLUDABLE_BLOCK_KEYS], [
     'book',
+    'rollup',
     'bible',
     'previous',
     'outline',
@@ -94,7 +106,7 @@ test('selectChapterContext：excludeKeys 只剔除对应块，promptText / total
 
   assert.deepEqual(
     partial.blocks.map((block) => block.key),
-    ['outline', 'title', 'existing', 'target', 'task', 'instruction'],
+    ['rollup', 'outline', 'title', 'existing', 'target', 'task', 'instruction'],
   );
   assert.equal(partial.promptText.includes('【书籍信息】'), false);
   assert.equal(partial.promptText.includes('【设定集/人物】'), false);

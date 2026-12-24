@@ -29,6 +29,14 @@ import {
   describeContextTrimStep,
   mergeContextTrimPlan,
 } from './chapter-context-trim.js';
+import {
+  buildRollupPromptBlock,
+  buildRollingRollupTexts,
+  isRollupCacheFresh,
+  parseRollupMeta,
+  ROLLUP_BOOK_MAX_CHARS,
+  ROLLUP_VOLUME_MAX_CHARS,
+} from './book-rollup.js';
 
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
@@ -53,7 +61,15 @@ export const INSTRUCTION_CHARS = 800;
  * 可手动排除的上下文块 key（固定集合，顺序即前端勾选框顺序）。
  * title / task / target / instruction 永远不可排除：传了也忽略。
  */
-export const EXCLUDABLE_BLOCK_KEYS = ['book', 'bible', 'previous', 'outline', 'fts', 'existing'];
+export const EXCLUDABLE_BLOCK_KEYS = [
+  'book',
+  'rollup',
+  'bible',
+  'previous',
+  'outline',
+  'fts',
+  'existing',
+];
 
 /** 截断标记。 */
 const ELLIPSIS = '…';
@@ -719,6 +735,32 @@ function assembleChapterContext(input, trimPlan) {
 
   const snippetNeedle = relevanceText.replace(/\s+/g, ' ').trim().slice(0, 24);
   const ftsRecallBuilt = buildFtsRecallBlock(ftsHits, snippetNeedle, limits);
+  const rollupMeta = parseRollupMeta(book?.rollupMeta);
+  const cachedRollup =
+    isRollupCacheFresh(rollupMeta, previousChapter) && typeof book?.rollupSummary === 'string'
+      ? book.rollupSummary
+      : '';
+  const rollupTexts = buildRollingRollupTexts(chapters, current, {
+    bookMaxChars: trimPlan.rollupBookMaxChars ?? ROLLUP_BOOK_MAX_CHARS,
+    volumeMaxChars: trimPlan.rollupVolumeMaxChars ?? ROLLUP_VOLUME_MAX_CHARS,
+    excludeChapterIds: excludeChapterIds,
+  });
+  const rollupBlock =
+    trimPlan.omitRollup === true
+      ? null
+      : buildRollupPromptBlock({
+          cachedBookRollup: cachedRollup,
+          bookBody: rollupTexts.bookBody,
+          volumeBody: rollupTexts.volumeBody,
+          volumeLabel: rollupTexts.volumeLabel,
+        });
+  stats.rollup = {
+    chapterCount: rollupTexts.chapterCount,
+    volumeChapterCount: rollupTexts.volumeChapterCount,
+    usedCache: cachedRollup !== '',
+    omitted: trimPlan.omitRollup === true,
+    chars: rollupBlock === null ? 0 : rollupBlock.chars,
+  };
   stats.ftsRecall = {
     query: ftsQuery === '' ? null : ftsQuery,
     hitCount: ftsHits.length,
@@ -729,6 +771,7 @@ function assembleChapterContext(input, trimPlan) {
 
   const candidates = [
     trimPlan.omitBook ? null : buildBookBlock(book, limits),
+    rollupBlock,
     bibleResult.block,
     previousBlock,
     buildOutlineBlock(outlines, current, limits),

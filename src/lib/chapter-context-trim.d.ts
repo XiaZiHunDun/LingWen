@@ -9,6 +9,9 @@ export type ContextTrimPlan = {
   readonly ftsSnippetChars: number;
   readonly omitBook: boolean;
   readonly omitFts: boolean;
+  readonly rollupBookMaxChars: number;
+  readonly rollupVolumeMaxChars: number;
+  readonly omitRollup: boolean;
 };
 
 export declare function createDefaultContextTrimPlan(baseLimits: object): ContextTrimPlan;

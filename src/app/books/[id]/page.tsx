@@ -593,6 +593,7 @@ export default function BookDetailPage() {
   // 勾选框语义是「包含」：未勾选的 key 进 contextExclude，随预览 / 生成一起提交。
   const contextExcludeOptions: Array<{ key: string; label: string }> = [
     { key: 'book', label: '书籍信息' },
+    { key: 'rollup', label: '滚动摘要' },
     { key: 'bible', label: '设定集' },
     { key: 'previous', label: '前情提要' },
     { key: 'outline', label: '本章大纲' },

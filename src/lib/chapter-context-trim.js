@@ -6,8 +6,13 @@
  */
 
 import { MAX_FTS_RECALL_ITEMS, FTS_RECALL_SNIPPET_CHARS } from './chapter-context-fts.js';
+import { ROLLUP_BOOK_MAX_CHARS, ROLLUP_VOLUME_MAX_CHARS } from './book-rollup.js';
 
 const MAX_EARLIER_CHAPTERS = 20;
+const MIN_ROLLUP_BOOK = 400;
+const ROLLUP_BOOK_STEP = 200;
+const MIN_ROLLUP_VOLUME = 240;
+const ROLLUP_VOLUME_STEP = 120;
 const MAX_BIBLE_ITEMS = 20;
 const PREV_TAIL_CHARS = 2000;
 const SUMMARY_CHARS = 200;
@@ -25,6 +30,9 @@ const EXISTING_TAIL_CHARS = 600;
  *   ftsSnippetChars: number,
  *   omitBook: boolean,
  *   omitFts: boolean,
+ *   rollupBookMaxChars: number,
+ *   rollupVolumeMaxChars: number,
+ *   omitRollup: boolean,
  * }} ContextTrimPlan */
 
 const MIN_FTS_HITS = 0;
@@ -63,6 +71,9 @@ export function createDefaultContextTrimPlan(baseLimits) {
         : FTS_RECALL_SNIPPET_CHARS,
     omitBook: false,
     omitFts: false,
+    rollupBookMaxChars: ROLLUP_BOOK_MAX_CHARS,
+    rollupVolumeMaxChars: ROLLUP_VOLUME_MAX_CHARS,
+    omitRollup: false,
   };
 }
 
@@ -157,6 +168,24 @@ export function advanceContextTrimPlan(plan, ctx = {}) {
     );
     return { plan: current, step: 'existing_tail' };
   }
+  if (!current.omitRollup && current.rollupVolumeMaxChars > MIN_ROLLUP_VOLUME) {
+    current.rollupVolumeMaxChars = Math.max(
+      MIN_ROLLUP_VOLUME,
+      current.rollupVolumeMaxChars - ROLLUP_VOLUME_STEP,
+    );
+    return { plan: current, step: 'rollup_volume' };
+  }
+  if (!current.omitRollup && current.rollupBookMaxChars > MIN_ROLLUP_BOOK) {
+    current.rollupBookMaxChars = Math.max(
+      MIN_ROLLUP_BOOK,
+      current.rollupBookMaxChars - ROLLUP_BOOK_STEP,
+    );
+    return { plan: current, step: 'rollup_book' };
+  }
+  if (!current.omitRollup) {
+    current.omitRollup = true;
+    return { plan: current, step: 'omit_rollup' };
+  }
   if (!current.omitBook) {
     current.omitBook = true;
     return { plan: current, step: 'omit_book' };
@@ -178,6 +207,9 @@ export function describeContextTrimStep(step) {
     prev_tail: '缩短上一章结尾',
     earlier_summary: '缩短更早章节摘要',
     existing_tail: '缩短衔接正文尾',
+    rollup_volume: '缩短卷级滚动摘要',
+    rollup_book: '缩短全书滚动摘要',
+    omit_rollup: '移除滚动摘要块',
     omit_book: '移除书籍信息块',
     omit_fts: '移除检索召回块',
   };

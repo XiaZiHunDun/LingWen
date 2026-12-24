@@ -39,6 +39,8 @@ const COLUMN_TO_FIELD = {
   elapsed_ms: 'elapsedMs',
   created_at: 'createdAt',
   updated_at: 'updatedAt',
+  rollup_summary: 'rollupSummary',
+  rollup_meta: 'rollupMeta',
 };
 
 /** camelCase → snake_case 的反向映射（写入方向使用）。 */
@@ -226,12 +228,20 @@ export function getBookExport(bookId) {
  * 并始终刷新 updated_at = datetime('now')。
  * @param {number} id
  * @param {{ title?: string, genre?: string|null, summary?: string|null, style?: string|null,
- *   author?: string|null }} patch
+ *   author?: string|null, rollupSummary?: string|null, rollupMeta?: string|null }} patch
  * @returns {Record<string, unknown> | undefined} 更新后的 camelCase 行
  */
 export function updateBook(id, patch) {
   const db = getDb();
-  const { columns, values } = pickColumns(patch ?? {}, ['title', 'genre', 'summary', 'style', 'author']);
+  const { columns, values } = pickColumns(patch ?? {}, [
+    'title',
+    'genre',
+    'summary',
+    'style',
+    'author',
+    'rollupSummary',
+    'rollupMeta',
+  ]);
   // 动态部分只有列名（来自固定白名单），值仍是占位符绑定。
   const assignments = columns.map((column) => `${column} = ?`);
   assignments.push("updated_at = datetime('now')");
