@@ -69,3 +69,53 @@ const badPost = await route.POST(
 const badJson = await badPost.json();
 assert.equal(badPost.status, 400);
 assert.match(String(badJson.error ?? ''), /前文章节/);
+
+const book2 = repo.createBook({ title: '分卷书' });
+const v1a = repo.createChapter({
+  bookId: book2.id,
+  seq: 1,
+  title: '卷一之一',
+  volume: '第一卷',
+  content: 'a',
+  summary: '摘要 a',
+});
+repo.createChapter({
+  bookId: book2.id,
+  seq: 2,
+  title: '卷一之二',
+  volume: '第一卷',
+  content: 'b',
+  summary: '摘要 b',
+});
+const v2 = repo.createChapter({
+  bookId: book2.id,
+  seq: 3,
+  title: '卷二唯一',
+  volume: '第二卷',
+  content: 'c',
+  summary: '摘要 c',
+});
+const { volumeMatchKey } = await import('../../src/lib/volume-match.js');
+const volKey = volumeMatchKey('第二卷');
+repo.updateBook(book2.id, {
+  rollupMeta: JSON.stringify({
+    volumes: { [volKey]: { summary: '第二卷缓存', throughChapterId: v2.id, updatedAt: '2026-01-02' } },
+  }),
+});
+const getVol = await route.GET(new Request('http://test'), {
+  params: Promise.resolve({ id: String(book2.id) }),
+});
+const getVolJson = await getVol.json();
+assert.equal(getVolJson.volumeRollups?.[volKey]?.summary, '第二卷缓存');
+
+const volBad = await route.POST(
+  new Request('http://test', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ scope: 'volume', currentChapterId: v1a.id }),
+  }),
+  { params: Promise.resolve({ id: String(book2.id) }) },
+);
+assert.equal(volBad.status, 400);
+const volBadJson = await volBad.json();
+assert.match(String(volBadJson.error ?? ''), /本卷/);

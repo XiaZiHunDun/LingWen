@@ -178,16 +178,20 @@ export function buildRollingRollupTexts(chapters, currentChapter, options = {}) 
 /**
  * @param {{
  *   cachedBookRollup?: unknown,
+ *   cachedVolumeRollup?: unknown,
  *   bookBody?: string,
  *   volumeBody?: string,
  *   volumeLabel?: string,
+ *   omitVolumeDerived?: boolean,
  * }} parts
  */
 export function buildRollupPromptBlock(parts) {
   const cached = toText(parts.cachedBookRollup).trim();
+  const cachedVolume = toText(parts.cachedVolumeRollup).trim();
   const bookBody = toText(parts.bookBody).trim();
   const volumeBody = toText(parts.volumeBody).trim();
   const volumeLabel = toText(parts.volumeLabel).trim();
+  const omitVolumeDerived = parts.omitVolumeDerived === true;
 
   const sections = [];
   if (cached !== '') {
@@ -196,7 +200,12 @@ export function buildRollupPromptBlock(parts) {
   if (bookBody !== '') {
     sections.push(`【全书滚动提要（截至上一章）】\n${bookBody}`);
   }
-  if (volumeBody !== '' && volumeLabel !== '') {
+  if (cachedVolume !== '' && volumeLabel !== '') {
+    sections.push(
+      `【当前卷「${volumeLabel}」浓缩（已缓存）】\n${clipSummary(cachedVolume, ROLLUP_VOLUME_MAX_CHARS)}`,
+    );
+  }
+  if (volumeBody !== '' && volumeLabel !== '' && !(omitVolumeDerived && cachedVolume !== '')) {
     sections.push(`【当前卷「${volumeLabel}」滚动提要】\n${volumeBody}`);
   }
   if (sections.length === 0) return null;
@@ -209,30 +218,51 @@ export function buildRollupPromptBlock(parts) {
 /**
  * @param {unknown} raw
  */
+/**
+ * @param {unknown} rawVolumes
+ * @returns {Record<string, { summary: string, throughChapterId: number | null, updatedAt: string | null, volumeLabel: string }>}
+ */
+function normalizeVolumeRollups(rawVolumes) {
+  /** @type {Record<string, { summary: string, throughChapterId: number | null, updatedAt: string | null, volumeLabel: string }>} */
+  const out = {};
+  if (rawVolumes === null || typeof rawVolumes !== 'object' || Array.isArray(rawVolumes)) return out;
+  for (const [key, value] of Object.entries(rawVolumes)) {
+    if (typeof key !== 'string' || key.trim() === '') continue;
+    if (value === null || typeof value !== 'object') continue;
+    const summary = toText(value.summary).trim();
+    const throughChapterId =
+      typeof value.throughChapterId === 'number' && Number.isInteger(value.throughChapterId)
+        ? value.throughChapterId
+        : null;
+    const updatedAt = typeof value.updatedAt === 'string' ? value.updatedAt : null;
+    const volumeLabel = toText(value.volumeLabel).trim();
+    if (summary === '') continue;
+    out[key] = { summary, throughChapterId, updatedAt, volumeLabel };
+  }
+  return out;
+}
+
 export function parseRollupMeta(raw) {
-  if (typeof raw !== 'string' || raw.trim() === '') return { throughChapterId: null, updatedAt: null };
+  if (typeof raw !== 'string' || raw.trim() === '') {
+    return { throughChapterId: null, updatedAt: null, volumes: {} };
+  }
   try {
     const data = JSON.parse(raw);
     if (data === null || typeof data !== 'object') {
-      return { throughChapterId: null, updatedAt: null };
+      return { throughChapterId: null, updatedAt: null, volumes: {} };
     }
     const throughChapterId =
       typeof data.throughChapterId === 'number' && Number.isInteger(data.throughChapterId)
         ? data.throughChapterId
         : null;
     const updatedAt = typeof data.updatedAt === 'string' ? data.updatedAt : null;
-    return { throughChapterId, updatedAt };
+    const volumes = normalizeVolumeRollups(data.volumes);
+    return { throughChapterId, updatedAt, volumes };
   } catch {
-    return { throughChapterId: null, updatedAt: null };
+    return { throughChapterId: null, updatedAt: null, volumes: {} };
   }
 }
 
-/**
- * LLM 缓存是否仍可覆盖「全书浓缩」段（through 章节仍是当前章之前）。
- *
- * @param {{ throughChapterId?: number | null }} meta
- * @param {object | null} previousChapter
- */
 /**
  * 写作本章时，全书浓缩应涵盖的最后一章 id（上一章；首章返回 null）。
  *
@@ -256,4 +286,84 @@ export function isRollupCacheFresh(meta, previousChapter) {
   const prevId = toNumber(previousChapter?.id);
   if (prevId === null) return false;
   return meta.throughChapterId >= prevId;
+}
+
+/**
+ * 本卷浓缩应涵盖的最后一章 id（当前章之前、同卷的最后一章；无则 null）。
+ *
+ * @param {object[]} chapters
+ * @param {object | null} currentChapter
+ */
+export function resolveVolumeRollupThroughChapterId(chapters, currentChapter) {
+  if (currentChapter === null || typeof currentChapter !== 'object') return null;
+  const sorted = sortChapters(Array.isArray(chapters) ? chapters : []);
+  const volumeKey = volumeMatchKey(currentChapter?.volume);
+  if (volumeKey === '') return null;
+  const before = chaptersBefore(sorted, currentChapter).filter(
+    (chapter) => volumeMatchKey(chapter?.volume) === volumeKey,
+  );
+  if (before.length === 0) return null;
+  const last = before[before.length - 1];
+  const lastId = idOf(last);
+  return lastId === Number.MAX_SAFE_INTEGER ? null : lastId;
+}
+
+/**
+ * @param {{ throughChapterId?: number | null }} volumeEntry
+ * @param {object[]} chapters
+ * @param {object | null} currentChapter
+ */
+export function isVolumeRollupCacheFresh(volumeEntry, chapters, currentChapter) {
+  if (currentChapter === null) return false;
+  if (idOf(currentChapter) === Number.MAX_SAFE_INTEGER) return false;
+  const expectedThrough = resolveVolumeRollupThroughChapterId(chapters, currentChapter);
+  if (expectedThrough === null) return false;
+  if (volumeEntry?.throughChapterId === null || volumeEntry?.throughChapterId === undefined) {
+    return false;
+  }
+  return volumeEntry.throughChapterId >= expectedThrough;
+}
+
+/**
+ * @param {ReturnType<typeof parseRollupMeta>} meta
+ * @param {object[]} chapters
+ * @param {object | null} currentChapter
+ */
+export function pickCachedVolumeRollup(meta, chapters, currentChapter) {
+  if (currentChapter === null) return '';
+  const volumeKey = volumeMatchKey(currentChapter?.volume);
+  if (volumeKey === '') return '';
+  const entry = meta.volumes?.[volumeKey];
+  if (entry === undefined) return '';
+  if (!isVolumeRollupCacheFresh(entry, chapters, currentChapter)) return '';
+  return entry.summary;
+}
+
+/**
+ * @param {unknown} existingMetaRaw
+ * @param {number} throughChapterId
+ * @param {string} updatedAt
+ */
+export function mergeRollupMetaForBook(existingMetaRaw, throughChapterId, updatedAt) {
+  const base = parseRollupMeta(existingMetaRaw);
+  return JSON.stringify({
+    throughChapterId,
+    updatedAt,
+    volumes: base.volumes,
+  });
+}
+
+/**
+ * @param {unknown} existingMetaRaw
+ * @param {string} volumeKey
+ * @param {{ summary: string, throughChapterId: number, updatedAt: string, volumeLabel: string }} entry
+ */
+export function mergeRollupMetaForVolume(existingMetaRaw, volumeKey, entry) {
+  const base = parseRollupMeta(existingMetaRaw);
+  const volumes = { ...base.volumes, [volumeKey]: entry };
+  return JSON.stringify({
+    throughChapterId: base.throughChapterId,
+    updatedAt: base.updatedAt,
+    volumes,
+  });
 }

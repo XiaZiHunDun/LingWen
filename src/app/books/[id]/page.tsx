@@ -550,6 +550,7 @@ export default function BookDetailPage() {
   // 章节摘要（手动生成 / 生成后自动补）与「本次上下文」预览
   const [summaryRunning, setSummaryRunning] = useState(false);
   const [rollupRunning, setRollupRunning] = useState(false);
+  const [volumeRollupRunning, setVolumeRollupRunning] = useState(false);
   const [contextOpen, setContextOpen] = useState(false);
   const [contextLoading, setContextLoading] = useState(false);
   const [contextError, setContextError] = useState<string | null>(null);
@@ -563,6 +564,7 @@ export default function BookDetailPage() {
       chapterCount: number;
       volumeChapterCount: number;
       usedCache: boolean;
+      usedVolumeCache: boolean;
       chars: number;
       omitted: boolean;
     };
@@ -688,6 +690,63 @@ export default function BookDetailPage() {
       .catch(() => showNotice('全书浓缩失败，请稍后重试'))
       .finally(() => setRollupRunning(false));
   };
+
+  const refreshVolumeRollup = () => {
+    const chapterId = selectedId;
+    if (chapterId === null || volumeRollupRunning || rollupRunning) return;
+    const current = chapters.find((item) => item.id === chapterId);
+    const volumeName =
+      current?.volume !== null && current?.volume !== undefined && current.volume.trim() !== ''
+        ? current.volume.trim()
+        : '';
+    if (volumeName === '') {
+      showNotice('当前章节未设置卷名，无法刷新本卷浓缩');
+      return;
+    }
+    setVolumeRollupRunning(true);
+    void fetch(`/api/books/${bookId}/rollup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ scope: 'volume', currentChapterId: chapterId }),
+    })
+      .then(async (res) => ({
+        ok: res.ok,
+        data: (await res.json().catch(() => ({}))) as {
+          volumeRollupSummary?: string;
+          rollupMeta?: string;
+          error?: string;
+        },
+      }))
+      .then(({ ok, data }) => {
+        if (!ok || typeof data.volumeRollupSummary !== 'string') {
+          showNotice(`本卷浓缩失败：${data.error ?? '未知错误'}`);
+          return;
+        }
+        setBook((prev) =>
+          prev === null
+            ? prev
+            : {
+                ...prev,
+                rollupMeta: data.rollupMeta ?? prev.rollupMeta ?? null,
+              },
+        );
+        showNotice(`已更新「${volumeName}」卷浓缩（${data.volumeRollupSummary.length} 字）`);
+        if (contextOpen) loadContextPreview(currentContextPreviewQuery());
+      })
+      .catch(() => showNotice('本卷浓缩失败，请稍后重试'))
+      .finally(() => setVolumeRollupRunning(false));
+  };
+
+  const selectedChapterHasVolume =
+    selectedId !== null &&
+    (() => {
+      const current = chapters.find((item) => item.id === selectedId);
+      return (
+        current?.volume !== null &&
+        current?.volume !== undefined &&
+        current.volume.trim() !== ''
+      );
+    })();
 
   const loadContextPreview = (query: ContextPreviewQuery) => {
     const chapterId = selectedId;
@@ -842,6 +901,7 @@ export default function BookDetailPage() {
               chapterCount: 0,
               volumeChapterCount: 0,
               usedCache: false,
+              usedVolumeCache: false,
               chars: 0,
               omitted: false,
             };
@@ -850,6 +910,7 @@ export default function BookDetailPage() {
             chapterCount: num(raw.chapterCount),
             volumeChapterCount: num(raw.volumeChapterCount),
             usedCache: raw.usedCache === true,
+            usedVolumeCache: raw.usedVolumeCache === true,
             chars: num(raw.chars),
             omitted: raw.omitted === true,
           };
@@ -5027,6 +5088,19 @@ export default function BookDetailPage() {
                   </button>
                   <button
                     type="button"
+                    disabled={
+                      volumeRollupRunning ||
+                      rollupRunning ||
+                      selectedId === null ||
+                      !selectedChapterHasVolume ||
+                      chapters.length < 2
+                    }
+                    onClick={() => refreshVolumeRollup()}
+                  >
+                    {volumeRollupRunning ? '本卷浓缩中…' : '刷新本卷浓缩'}
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => {
                       const next = !contextOpen;
                       setContextOpen(next);
@@ -5154,13 +5228,15 @@ export default function BookDetailPage() {
                           </p>
                         ) : null}
                         {contextPreview.rollupStats.chapterCount > 0 ||
-                        contextPreview.rollupStats.usedCache ? (
+                        contextPreview.rollupStats.usedCache ||
+                        contextPreview.rollupStats.usedVolumeCache ? (
                           <p className="muted" style={{ margin: '0 0 6px', fontSize: 12 }}>
                             {`滚动摘要：纳入 ${contextPreview.rollupStats.chapterCount} 章前情提要`}
                             {contextPreview.rollupStats.volumeChapterCount > 0
                               ? ` · 本卷 ${contextPreview.rollupStats.volumeChapterCount} 章`
                               : ''}
                             {contextPreview.rollupStats.usedCache ? ' · 含全书浓缩缓存' : ''}
+                            {contextPreview.rollupStats.usedVolumeCache ? ' · 含本卷浓缩缓存' : ''}
                             {contextPreview.rollupStats.omitted
                               ? ' · 滚动块已手动排除'
                               : contextPreview.rollupStats.chars > 0

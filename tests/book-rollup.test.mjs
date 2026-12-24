@@ -5,9 +5,14 @@ import {
   buildRollupPromptBlock,
   buildRollingRollupTexts,
   isRollupCacheFresh,
+  isVolumeRollupCacheFresh,
+  parseRollupMeta,
+  pickCachedVolumeRollup,
   resolveRollupThroughChapterId,
+  resolveVolumeRollupThroughChapterId,
   stitchChapterRollupLines,
 } from '../src/lib/book-rollup.js';
+import { volumeMatchKey } from '../src/lib/volume-match.js';
 import { buildBookRollupPrompt } from '../src/lib/book-rollup-prompt.js';
 import { selectChapterContext } from '../src/lib/chapter-context.js';
 
@@ -78,4 +83,58 @@ test('resolveRollupThroughChapterId 返回上一章 id', () => {
   ];
   assert.equal(resolveRollupThroughChapterId(chapters, 2), 1);
   assert.equal(resolveRollupThroughChapterId(chapters, 1), null);
+});
+
+test('卷级浓缩缓存解析、新鲜度与 prompt 块', () => {
+  const chapters = [
+    { id: 1, seq: 1, title: '一', volume: '第一卷', summary: 'a' },
+    { id: 2, seq: 2, title: '二', volume: '第一卷', summary: 'b' },
+    { id: 3, seq: 3, title: '三', volume: '第二卷', summary: 'c' },
+  ];
+  const current = { id: 4, seq: 4, title: '写', volume: '第二卷' };
+  assert.equal(resolveVolumeRollupThroughChapterId(chapters, current), 3);
+  assert.equal(
+    resolveVolumeRollupThroughChapterId(chapters, { id: 2, seq: 2, title: '二', volume: '第一卷' }),
+    1,
+  );
+
+  const volKey = volumeMatchKey('第二卷');
+  const meta = parseRollupMeta(
+    JSON.stringify({
+      volumes: { [volKey]: { summary: '卷二脉络缓存', throughChapterId: 3 } },
+    }),
+  );
+  const entry = meta.volumes[volKey];
+  assert.ok(isVolumeRollupCacheFresh(entry, chapters, current));
+  assert.equal(pickCachedVolumeRollup(meta, chapters, current), '卷二脉络缓存');
+
+  const block = buildRollupPromptBlock({
+    cachedVolumeRollup: '卷二脉络缓存',
+    volumeLabel: '第二卷',
+    volumeBody: '不应再出现滚动提要',
+    omitVolumeDerived: true,
+  });
+  assert.match(block.content, /卷二脉络缓存/);
+  assert.ok(!block.content.includes('不应再出现'));
+});
+
+test('selectChapterContext 注入本卷浓缩缓存', () => {
+  const chapters = [
+    { id: 1, seq: 1, title: '一', volume: '第一卷', summary: '卷一' },
+    { id: 2, seq: 2, title: '二', volume: '第一卷', summary: '卷一二' },
+  ];
+  const current = { id: 3, seq: 3, title: '续', volume: '第一卷' };
+  const volKey = volumeMatchKey('第一卷');
+  const ctx = selectChapterContext({
+    book: {
+      title: '书',
+      rollupMeta: JSON.stringify({
+        volumes: { [volKey]: { summary: '第一卷浓缩。', throughChapterId: 2 } },
+      }),
+    },
+    chapters,
+    currentChapter: current,
+  });
+  assert.match(ctx.promptText, /第一卷浓缩/);
+  assert.equal(ctx.stats.rollup.usedVolumeCache, true);
 });
