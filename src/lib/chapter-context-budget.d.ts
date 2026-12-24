@@ -22,6 +22,10 @@ export interface ContextBudgetSummary {
   readonly estimatedTokens: number;
   readonly estimatedTokenLimit: number;
   readonly breakdown: readonly ContextBudgetBreakdownRow[];
+  readonly trimmed?: boolean;
+  readonly trimSteps?: readonly string[];
+  readonly trimStepLabels?: readonly string[];
+  readonly exhausted?: boolean;
 }
 
 export declare function buildContextBudgetSummary(input: {

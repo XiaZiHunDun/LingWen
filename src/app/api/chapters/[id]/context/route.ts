@@ -87,11 +87,11 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     });
 
     return NextResponse.json({
-      blocks: context.blocks.map((block) => ({
-        key: block.key,
-        label: block.label,
-        chars: block.chars,
-      })),
+      blocks: context.blocks.flatMap((block) =>
+        block === null || block === undefined
+          ? []
+          : [{ key: block.key, label: block.label, chars: block.chars }],
+      ),
       totalChars: context.totalChars,
       promptText: context.promptText,
       budget: context.budget,

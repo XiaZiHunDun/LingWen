@@ -584,6 +584,9 @@ export default function BookDetailPage() {
       usedPercent: number;
       estimatedTokens: number;
       breakdown: Array<{ key: string; label: string; chars: number }>;
+      trimmed: boolean;
+      trimStepLabels: string[];
+      exhausted: boolean;
     };
   } | null>(null);
   // 可排除块固定选项（key 与 chapter-context 的 EXCLUDABLE_BLOCK_KEYS 一致）。
@@ -664,8 +667,16 @@ export default function BookDetailPage() {
             usedPercent?: number;
             estimatedTokens?: number;
             breakdown?: Array<{ key?: string; label?: string; chars?: number }>;
+            trimmed?: boolean;
+            trimStepLabels?: string[];
+            exhausted?: boolean;
           };
           stats?: {
+            budgetTrim?: {
+              trimmed?: boolean;
+              stepLabels?: string[];
+              exhausted?: boolean;
+            };
             bibleTotal?: number;
             bibleIncluded?: number;
             bibleMentioned?: number;
@@ -781,8 +792,17 @@ export default function BookDetailPage() {
               usedPercent: 0,
               estimatedTokens: 0,
               breakdown: [],
+              trimmed: false,
+              trimStepLabels: [],
+              exhausted: false,
             };
           }
+          const trimLabels = Array.isArray(raw.trimStepLabels)
+            ? raw.trimStepLabels.filter((item): item is string => typeof item === 'string')
+            : [];
+          const statsLabels = Array.isArray(data.stats?.budgetTrim?.stepLabels)
+            ? data.stats.budgetTrim.stepLabels.filter((item): item is string => typeof item === 'string')
+            : [];
           const breakdown: Array<{ key: string; label: string; chars: number }> = [];
           if (Array.isArray(raw.breakdown)) {
             for (const row of raw.breakdown) {
@@ -802,6 +822,9 @@ export default function BookDetailPage() {
             usedPercent: num(raw.usedPercent),
             estimatedTokens: num(raw.estimatedTokens),
             breakdown,
+            trimmed: raw.trimmed === true || data.stats?.budgetTrim?.trimmed === true,
+            trimStepLabels: trimLabels.length > 0 ? trimLabels : statsLabels,
+            exhausted: raw.exhausted === true || data.stats?.budgetTrim?.exhausted === true,
           };
         };
         setContextPreview({
@@ -4993,6 +5016,12 @@ export default function BookDetailPage() {
                               {contextPreview.budget.overLimit
                                 ? ' · 已超出建议上限，请减少块或排除条目'
                                 : ` · 剩余 ${contextPreview.budget.remainingChars} 字`}
+                              {contextPreview.budget.trimmed
+                                ? ` · 已自动裁块（${contextPreview.budget.trimStepLabels.length} 步）`
+                                : ''}
+                              {contextPreview.budget.exhausted
+                                ? ' · 已达裁块下限仍超限'
+                                : ''}
                             </p>
                             <ul style={{ margin: 0, paddingLeft: '1.1em', fontSize: 12 }}>
                               {contextPreview.budget.breakdown.map((row) => (

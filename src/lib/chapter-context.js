@@ -23,6 +23,12 @@ import {
   mergeFtsChapterPins,
   normalizeFtsRecallHits,
 } from './chapter-context-fts.js';
+import {
+  advanceContextTrimPlan,
+  createDefaultContextTrimPlan,
+  describeContextTrimStep,
+  mergeContextTrimPlan,
+} from './chapter-context-trim.js';
 
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
@@ -551,7 +557,13 @@ function taskText(mode) {
  *   stats: { hasPreviousTail: boolean, previousChapterTitle: string | null, earlierCount: number, chaptersWithoutSummary: number[] },
  * }}
  */
-export function selectChapterContext(input = {}) {
+const MAX_CONTEXT_TRIM_ROUNDS = 48;
+
+/**
+ * @param {object} input
+ * @param {import('./chapter-context-trim.js').ContextTrimPlan} trimPlan
+ */
+function assembleChapterContext(input, trimPlan) {
   const source = input !== null && typeof input === 'object' ? input : {};
   const book = source.book === undefined ? null : source.book;
   const bible = Array.isArray(source.bible) ? source.bible : [];
@@ -564,7 +576,8 @@ export function selectChapterContext(input = {}) {
   const existingContent = toText(source.existingContent);
   const instruction = toText(source.instruction).trim();
   const mode = source.mode === 'replace' ? 'replace' : 'append';
-  const limits = resolveLimits(source.limits);
+  const baseLimits = resolveLimits(source.limits);
+  const limits = mergeContextTrimPlan(baseLimits, trimPlan);
   // 手动排除的块：只影响 blocks / promptText；stats 口径保持不变。
   // 未知 key、非字符串元素、整体非数组都静默忽略（title/task/target/instruction 永不可排除）。
   const excludedKeys = new Set(normalizeExcludeKeys(source.excludeKeys));
@@ -577,7 +590,12 @@ export function selectChapterContext(input = {}) {
   const pinChapterSet = new Set(pinChapterIds);
   const excludeChapterSet = new Set(excludeChapterIds);
   const limitChars = resolveContextCharLimit(source.limitChars);
-  const ftsHits = normalizeFtsRecallHits(source.ftsRecall);
+  let ftsHits = normalizeFtsRecallHits(source.ftsRecall);
+  if (trimPlan.omitFts) {
+    ftsHits = [];
+  } else if (trimPlan.ftsMaxHits < ftsHits.length) {
+    ftsHits = ftsHits.slice(0, trimPlan.ftsMaxHits);
+  }
   const ftsQuery = typeof source.ftsQuery === 'string' ? source.ftsQuery.trim() : '';
 
   // 复制后排序，绝不动入参。
@@ -710,11 +728,11 @@ export function selectChapterContext(input = {}) {
   };
 
   const candidates = [
-    buildBookBlock(book, limits),
+    trimPlan.omitBook ? null : buildBookBlock(book, limits),
     bibleResult.block,
     previousBlock,
     buildOutlineBlock(outlines, current, limits),
-    ftsRecallBuilt.block,
+    trimPlan.omitFts ? null : ftsRecallBuilt.block,
     makeBlock('title', '本章标题', current === null ? '（未命名章节）' : chapterLabel(current)),
     makeBlock(
       'existing',
@@ -755,4 +773,47 @@ export function selectChapterContext(input = {}) {
     estimatedTokens: estimatePromptTokens(totalChars),
   };
   return { blocks, promptText, totalChars, budget, stats };
+}
+
+export function selectChapterContext(input = {}) {
+  const source = input !== null && typeof input === 'object' ? input : {};
+  const baseLimits = resolveLimits(source.limits);
+  let trimPlan = createDefaultContextTrimPlan(baseLimits);
+  const trimSteps = [];
+  let result = assembleChapterContext(source, trimPlan);
+
+  const pinBibleIds = normalizeIdList(source.pinBibleIds);
+  const excludeBibleIds = normalizeIdList(source.excludeBibleIds);
+  const excludeBibleSet = new Set(excludeBibleIds);
+  const minBibleItems = pinBibleIds.filter((id) => !excludeBibleSet.has(id)).length;
+
+  for (let round = 0; round < MAX_CONTEXT_TRIM_ROUNDS; round += 1) {
+    if (result.totalChars <= result.budget.limitChars) break;
+    const advanced = advanceContextTrimPlan(trimPlan, {
+      minBibleItems: minBibleItems > 0 ? minBibleItems : 1,
+      totalChars: result.totalChars,
+      limitChars: result.budget.limitChars,
+    });
+    if (advanced === null) break;
+    trimPlan = advanced.plan;
+    trimSteps.push(advanced.step);
+    result = assembleChapterContext(source, trimPlan);
+  }
+
+  const trimmed = trimSteps.length > 0;
+  const stillOver = result.totalChars > result.budget.limitChars;
+  result.stats.budgetTrim = {
+    trimmed,
+    steps: trimSteps,
+    stepLabels: trimSteps.map((step) => describeContextTrimStep(step)),
+    exhausted: stillOver,
+  };
+  result.budget = {
+    ...result.budget,
+    trimmed,
+    trimSteps,
+    trimStepLabels: result.stats.budgetTrim.stepLabels,
+    exhausted: stillOver,
+  };
+  return result;
 }
