@@ -13,6 +13,7 @@ import {
 } from '@/lib/repo.js';
 import { countWords } from '@/lib/wordcount.js';
 import { chatStream, isLlmConfigured, LlmError } from '@/lib/llm.js';
+import { resolveContextCharLimit } from '@/lib/chapter-context-budget.js';
 import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
 
 /** 默认目标字数。 */
@@ -122,6 +123,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       excludeBibleIds: normalizeIdList(body.excludeBible),
       pinChapterIds: normalizeIdList(body.pinChapter),
       excludeChapterIds: normalizeIdList(body.excludeChapter),
+      limitChars: resolveContextCharLimit(process.env.LINGWEN_CONTEXT_CHAR_LIMIT),
     });
     const userPrompt = context.promptText;
 

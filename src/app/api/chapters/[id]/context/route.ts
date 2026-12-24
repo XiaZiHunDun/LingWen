@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
 import { getBook, getChapter, listBible, listChapters, listOutlines } from '@/lib/repo.js';
+import { resolveContextCharLimit } from '@/lib/chapter-context-budget.js';
 import { normalizeExcludeKeys, normalizeIdList, selectChapterContext } from '@/lib/chapter-context.js';
 
 /** 解析路由段的 id：必须是整数，否则返回 null（调用方回 400）。 */
@@ -68,6 +69,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       excludeBibleIds,
       pinChapterIds,
       excludeChapterIds,
+      limitChars: resolveContextCharLimit(process.env.LINGWEN_CONTEXT_CHAR_LIMIT),
     });
 
     return NextResponse.json({
@@ -78,6 +80,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       })),
       totalChars: context.totalChars,
       promptText: context.promptText,
+      budget: context.budget,
       stats: context.stats,
     });
   } catch (err) {

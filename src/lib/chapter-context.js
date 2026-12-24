@@ -11,6 +11,11 @@
  */
 
 import { parseAliases } from './bible-aliases.js';
+import {
+  buildContextBudgetSummary,
+  estimatePromptTokens,
+  resolveContextCharLimit,
+} from './chapter-context-budget.js';
 
 /** 上一章正文结尾注入 prompt 的最大字符数。 */
 export const PREV_TAIL_CHARS = 2000;
@@ -332,6 +337,7 @@ function applyBibleSelection(ranked, pinIds, excludeIds, limits) {
 
 function buildBibleBlock(ranked, limits) {
   const lines = [];
+  const entryChars = [];
   let mentioned = 0;
   for (const entry of ranked) {
     const item = entry.item;
@@ -344,14 +350,18 @@ function buildBibleBlock(ranked, limits) {
     // 有别名时在「分类·标题」后追加（别名：甲、乙）；无别名时保持原格式。
     const label = head !== '' && aliases.length > 0 ? `${head}（别名：${aliases.join('、')}）` : head;
     const snippet = clipText(content, limits.bibleSnippetChars);
-    lines.push(`- ${label === '' ? '设定' : label}：${snippet === '' ? '（暂无内容）' : snippet}`);
+    const line = `- ${label === '' ? '设定' : label}：${snippet === '' ? '（暂无内容）' : snippet}`;
+    lines.push(line);
+    entryChars.push({ id: idOf(item), chars: line.length });
     if (entry.score > 0) mentioned += 1;
   }
-  if (lines.length === 0) return { block: null, included: 0, mentioned: 0 };
+  if (lines.length === 0) return { block: null, included: 0, mentioned: 0, entryChars: [] };
+  const body = lines.join('\n');
   return {
-    block: makeBlock('bible', '设定集/人物', lines.join('\n')),
+    block: makeBlock('bible', '设定集/人物', body),
     included: lines.length,
     mentioned,
+    entryChars,
   };
 }
 
@@ -504,12 +514,14 @@ function taskText(mode) {
  *   excludeBibleIds?: number[],
  *   pinChapterIds?: number[],
  *   excludeChapterIds?: number[],
+ *   limitChars?: number,
  *   limits?: object,
  * }} [input]
  * @returns {{
  *   blocks: Array<{ key: string, label: string, content: string, chars: number }>,
  *   promptText: string,
  *   totalChars: number,
+ *   budget: import('./chapter-context-budget.js').ContextBudgetSummary,
  *   stats: { hasPreviousTail: boolean, previousChapterTitle: string | null, earlierCount: number, chaptersWithoutSummary: number[] },
  * }}
  */
@@ -538,6 +550,7 @@ export function selectChapterContext(input = {}) {
   const excludeBibleSet = new Set(excludeBibleIds);
   const pinChapterSet = new Set(pinChapterIds);
   const excludeChapterSet = new Set(excludeChapterIds);
+  const limitChars = resolveContextCharLimit(source.limitChars);
 
   // 复制后排序，绝不动入参。
   const sorted = chapters.slice().sort((a, b) => {
@@ -575,6 +588,9 @@ export function selectChapterContext(input = {}) {
   );
   const selectedBibleIds = new Set(selectedBible.map((entry) => idOf(entry.item)));
   const bibleResult = buildBibleBlock(selectedBible, limits);
+  const bibleCharById = new Map(
+    (bibleResult.entryChars ?? []).map((row) => [row.id, row.chars]),
+  );
   // bible 被 exclude（或整块为空）时注入数 / 命中数记 0，总数与省略数仍按全量口径统计。
   const bibleInjected = !excludedKeys.has('bible') && bibleResult.included > 0;
   stats.bibleTotal = bible.length;
@@ -595,8 +611,18 @@ export function selectChapterContext(input = {}) {
       pinned,
       included,
       mentioned: included && (scored?.score ?? 0) > 0,
+      chars: included ? bibleCharById.get(itemId) ?? 0 : 0,
     };
   });
+  const previousBlock = buildPreviousBlock(previousChapter, earlier, limits, stats);
+  const previousBlockChars = previousBlock === null ? 0 : previousBlock.chars;
+  const previousShare =
+    previousChapter !== null && previousBlockChars > 0 ? Math.ceil(previousBlockChars * 0.55) : 0;
+  const earlierShare =
+    earlier.length > 0 && previousBlockChars > 0
+      ? Math.max(1, Math.floor((previousBlockChars - previousShare) / earlier.length))
+      : 0;
+
   stats.chapterItems = before.map((chapter) => {
     const chapterId = idOf(chapter);
     const title = chapterLabel(chapter);
@@ -606,13 +632,28 @@ export function selectChapterContext(input = {}) {
     const inEarlier = earlier.some((item) => idOf(item) === chapterId);
     const included = !excluded && (isPrevious || inEarlier);
     const role = isPrevious ? 'previous' : inEarlier ? 'earlier' : 'omitted';
-    return { id: chapterId, title, role, excluded, pinned, included };
+    const chars = !included
+      ? 0
+      : isPrevious
+        ? previousShare
+        : inEarlier
+          ? earlierShare
+          : 0;
+    return {
+      id: chapterId,
+      title,
+      role,
+      excluded,
+      pinned,
+      included,
+      chars,
+    };
   });
 
   const candidates = [
     buildBookBlock(book, limits),
     bibleResult.block,
-    buildPreviousBlock(previousChapter, earlier, limits, stats),
+    previousBlock,
     buildOutlineBlock(outlines, current, limits),
     makeBlock('title', '本章标题', current === null ? '（未命名章节）' : chapterLabel(current)),
     makeBlock(
@@ -642,5 +683,16 @@ export function selectChapterContext(input = {}) {
       !excludedKeys.has(block.key),
   );
   const promptText = blocks.map((block) => block.content).join('\n\n');
-  return { blocks, promptText, totalChars: promptText.length, stats };
+  const budgetBase = buildContextBudgetSummary({ blocks, limitChars });
+  const totalChars = promptText.length;
+  const budget = {
+    ...budgetBase,
+    totalChars,
+    remainingChars: Math.max(0, limitChars - totalChars),
+    overLimit: totalChars > limitChars,
+    usedPercent:
+      limitChars > 0 ? Math.min(100, Math.round((totalChars / limitChars) * 100)) : 0,
+    estimatedTokens: estimatePromptTokens(totalChars),
+  };
+  return { blocks, promptText, totalChars, budget, stats };
 }

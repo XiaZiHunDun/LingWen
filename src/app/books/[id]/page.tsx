@@ -562,6 +562,7 @@ export default function BookDetailPage() {
       pinned: boolean;
       included: boolean;
       mentioned: boolean;
+      chars: number;
     }>;
     chapterItems: Array<{
       id: number;
@@ -570,7 +571,17 @@ export default function BookDetailPage() {
       excluded: boolean;
       pinned: boolean;
       included: boolean;
+      chars: number;
     }>;
+    budget: {
+      limitChars: number;
+      totalChars: number;
+      remainingChars: number;
+      overLimit: boolean;
+      usedPercent: number;
+      estimatedTokens: number;
+      breakdown: Array<{ key: string; label: string; chars: number }>;
+    };
   } | null>(null);
   // 可排除块固定选项（key 与 chapter-context 的 EXCLUDABLE_BLOCK_KEYS 一致）。
   // 勾选框语义是「包含」：未勾选的 key 进 contextExclude，随预览 / 生成一起提交。
@@ -641,6 +652,15 @@ export default function BookDetailPage() {
           blocks?: Array<{ key: string; label: string; chars: number }>;
           totalChars?: number;
           promptText?: string;
+          budget?: {
+            limitChars?: number;
+            totalChars?: number;
+            remainingChars?: number;
+            overLimit?: boolean;
+            usedPercent?: number;
+            estimatedTokens?: number;
+            breakdown?: Array<{ key?: string; label?: string; chars?: number }>;
+          };
           stats?: {
             bibleTotal?: number;
             bibleIncluded?: number;
@@ -652,6 +672,7 @@ export default function BookDetailPage() {
               pinned?: boolean;
               included?: boolean;
               mentioned?: boolean;
+              chars?: number;
             }>;
             chapterItems?: Array<{
               id?: number;
@@ -660,6 +681,7 @@ export default function BookDetailPage() {
               excluded?: boolean;
               pinned?: boolean;
               included?: boolean;
+              chars?: number;
             }>;
           };
         };
@@ -677,6 +699,7 @@ export default function BookDetailPage() {
             pinned: boolean;
             included: boolean;
             mentioned: boolean;
+            chars: number;
           }> = [];
           for (const row of data.stats.bibleItems) {
             if (row === null || typeof row !== 'object') continue;
@@ -689,6 +712,7 @@ export default function BookDetailPage() {
               pinned: bool(row.pinned),
               included: bool(row.included),
               mentioned: bool(row.mentioned),
+              chars: num(row.chars),
             });
           }
           return out;
@@ -702,6 +726,7 @@ export default function BookDetailPage() {
             excluded: boolean;
             pinned: boolean;
             included: boolean;
+            chars: number;
           }> = [];
           for (const row of data.stats.chapterItems) {
             if (row === null || typeof row !== 'object') continue;
@@ -714,9 +739,44 @@ export default function BookDetailPage() {
               excluded: bool(row.excluded),
               pinned: bool(row.pinned),
               included: bool(row.included),
+              chars: num(row.chars),
             });
           }
           return out;
+        };
+        const mapBudget = () => {
+          const raw = data.budget;
+          if (raw === null || typeof raw !== 'object') {
+            return {
+              limitChars: 0,
+              totalChars: 0,
+              remainingChars: 0,
+              overLimit: false,
+              usedPercent: 0,
+              estimatedTokens: 0,
+              breakdown: [],
+            };
+          }
+          const breakdown: Array<{ key: string; label: string; chars: number }> = [];
+          if (Array.isArray(raw.breakdown)) {
+            for (const row of raw.breakdown) {
+              if (row === null || typeof row !== 'object') continue;
+              breakdown.push({
+                key: typeof row.key === 'string' ? row.key : '',
+                label: typeof row.label === 'string' ? row.label : '',
+                chars: num(row.chars),
+              });
+            }
+          }
+          return {
+            limitChars: num(raw.limitChars),
+            totalChars: num(raw.totalChars),
+            remainingChars: num(raw.remainingChars),
+            overLimit: raw.overLimit === true,
+            usedPercent: num(raw.usedPercent),
+            estimatedTokens: num(raw.estimatedTokens),
+            breakdown,
+          };
         };
         setContextPreview({
           totalChars: typeof data.totalChars === 'number' ? data.totalChars : 0,
@@ -729,6 +789,7 @@ export default function BookDetailPage() {
           },
           bibleItems: mapBibleItems(),
           chapterItems: mapChapterItems(),
+          budget: mapBudget(),
         });
       })
       .catch(() => {
@@ -4887,6 +4948,34 @@ export default function BookDetailPage() {
                     {contextError !== null ? <p className="muted">{contextError}</p> : null}
                     {contextPreview !== null ? (
                       <>
+                        {contextPreview.budget.limitChars > 0 ? (
+                          <div style={{ marginBottom: 8, fontSize: 12 }}>
+                            <p
+                              className="muted"
+                              style={{
+                                margin: '0 0 4px',
+                                color: contextPreview.budget.overLimit
+                                  ? 'var(--color-warn, #e8a84b)'
+                                  : undefined,
+                              }}
+                            >
+                              注入预算：{contextPreview.budget.totalChars} /{' '}
+                              {contextPreview.budget.limitChars} 字（约{' '}
+                              {contextPreview.budget.estimatedTokens} tokens，全中文粗算 1 字 ≈ 1
+                              token）
+                              {contextPreview.budget.overLimit
+                                ? ' · 已超出建议上限，请减少块或排除条目'
+                                : ` · 剩余 ${contextPreview.budget.remainingChars} 字`}
+                            </p>
+                            <ul style={{ margin: 0, paddingLeft: '1.1em', fontSize: 12 }}>
+                              {contextPreview.budget.breakdown.map((row) => (
+                                <li key={row.key === '' ? row.label : row.key}>
+                                  {row.label}：{row.chars} 字
+                                </li>
+                              ))}
+                            </ul>
+                          </div>
+                        ) : null}
                         <p className="muted">
                           {contextPreview.blocks
                             .map((block) => `${block.label}（${block.chars} 字）`)
@@ -4935,6 +5024,7 @@ export default function BookDetailPage() {
                                     {item.pinned ? ' · 置顶' : ''}
                                     {item.excluded ? ' · 已排除' : ''}
                                     {item.included && item.mentioned ? ' · 相关' : ''}
+                                    {item.included && item.chars > 0 ? ` · ${item.chars} 字` : ''}
                                   </span>
                                   <button
                                     type="button"
@@ -4989,6 +5079,7 @@ export default function BookDetailPage() {
                                         : ' · 未注入'}
                                     {item.pinned ? ' · 置顶' : ''}
                                     {item.excluded ? ' · 已排除' : ''}
+                                    {item.included && item.chars > 0 ? ` · ${item.chars} 字` : ''}
                                   </span>
                                   <button
                                     type="button"
