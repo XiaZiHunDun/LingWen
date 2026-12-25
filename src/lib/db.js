@@ -113,6 +113,8 @@ CREATE TABLE IF NOT EXISTS volumes (
   target_word_count INTEGER,
   -- 卷状态：planning / writing / finalized，NULL 表示未设置（老库由 ensureColumn 补列）。
   status      TEXT,
+  -- 卷封面：相对项目根的路径（如 public/covers/vol1.jpg），NULL 表示无封面（老库由 ensureColumn 补列）。
+  cover_path  TEXT,
   match_key   TEXT NOT NULL,
   created_at  TEXT,
   updated_at  TEXT
@@ -277,6 +279,9 @@ function migrate(db) {
   // volumes.status：卷状态（planning / writing / finalized，可空），老库在此自动补列，
   // 既有卷行补出后为 NULL（= 未设置状态），既有数据一条都不丢。
   ensureColumn(db, 'volumes', 'status', 'TEXT');
+  // volumes.cover_path：卷封面路径（相对项目根，如 public/covers/vol1.jpg，可空），老库在此自动补列，
+  // 既有卷行补出后为 NULL（= 无封面），既有数据一条都不丢。
+  ensureColumn(db, 'volumes', 'cover_path', 'TEXT');
   backfillVolumeEntitiesIfNeeded(db);
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');

@@ -1,9 +1,10 @@
 /**
- * 卷实体表读写（读前会 sync；写 summary/title/seq/targetWordCount/status）。
+ * 卷实体表读写（读前会 sync；写 summary/title/seq/targetWordCount/status/coverPath）。
  *
- * 行映射：snake_case 列名里只有 book_id / match_key / created_at / updated_at
+ * 行映射：snake_case 列名里 book_id / match_key / created_at / updated_at / cover_path
  * 会转成 camelCase，其余列（id / seq / title / summary / target_word_count / status）原样透传，
- * 因此 `listVolumeEntities` / `getVolumeEntity` 的返回对象带 `target_word_count` 与 `status`。
+ * 因此 `listVolumeEntities` / `getVolumeEntity` 的返回对象带 `target_word_count`、`status`
+ * 与 `coverPath`（卷封面路径，无封面时为 null）。
  */
 
 import { getDb } from './db.js';
@@ -16,6 +17,7 @@ const VOLUME_COLUMN_TO_FIELD = {
   match_key: 'matchKey',
   created_at: 'createdAt',
   updated_at: 'updatedAt',
+  cover_path: 'coverPath',
 };
 
 /** 卷目标字数校验失败的统一文案。 */
@@ -26,6 +28,10 @@ export const VOLUME_STATUSES = /** @type {const} */ (['planning', 'writing', 'fi
 
 /** 卷状态校验失败的统一文案。 */
 export const VOLUME_STATUS_ERROR = 'status 必须是 planning / writing / finalized 或 null';
+
+/** 卷封面路径校验失败的统一文案。 */
+export const VOLUME_COVER_PATH_ERROR =
+  'coverPath 必须是不含 .. 的相对路径（相对项目根，如 public/covers/vol1.jpg）或 null';
 
 /**
  * 卷目标字数的入参校验错误（供路由层识别并回 400）。
@@ -92,6 +98,36 @@ export function normalizeVolumeStatus(value) {
 }
 
 /**
+ * 校验并归一卷封面路径（`volumes.cover_path`）。
+ *
+ * 口径：
+ *   - `null` / 空串 / 纯空白 → 清空封面（落库为 NULL = 无封面）；
+ *   - 字符串 → 只允许**相对项目根**的路径（如 `public/covers/vol1.jpg`）：
+ *     禁止绝对路径（`/x`、`\x`、`C:x`、`\\host\share`）、禁止路径里出现 `..`（防目录穿越）、
+ *     禁止 NUL 字符；反斜杠统一归成 `/`，首尾空白剔除后落库；
+ *   - 其余类型（数字 / 布尔 / 对象 / 数组 / undefined）一律非法，抛 `VolumeValidationError`
+ *     （路由层统一回收 400，且不落库）。
+ *
+ * 与 `normalizeVolumeStatus` 一致：直接抛错（不返回 `{ ok, ... }`）。
+ *
+ * @param {unknown} value 原始入参
+ * @returns {string | null}
+ */
+export function normalizeCoverPath(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string') throw new VolumeValidationError(VOLUME_COVER_PATH_ERROR);
+  const trimmed = value.trim();
+  if (trimmed === '') return null;
+  if (trimmed.includes('\u0000')) throw new VolumeValidationError(VOLUME_COVER_PATH_ERROR);
+  // 反斜杠归成 /，Windows 风格的 `\foo` / `C:\foo` / `\\host\share` 也就落到下面的绝对路径判断里。
+  const normalized = trimmed.replace(/\\/gu, '/');
+  if (normalized.startsWith('/')) throw new VolumeValidationError(VOLUME_COVER_PATH_ERROR);
+  if (/^[A-Za-z]:/u.test(normalized)) throw new VolumeValidationError(VOLUME_COVER_PATH_ERROR);
+  if (normalized.includes('..')) throw new VolumeValidationError(VOLUME_COVER_PATH_ERROR);
+  return normalized;
+}
+
+/**
  * @param {Record<string, unknown> | null | undefined} row
  */
 function mapVolumeRow(row) {
@@ -126,7 +162,7 @@ export function listVolumeEntities(bookId) {
 
 /**
  * @param {number} id
- * @param {{ seq?: number | null, title?: string | null, summary?: string | null, targetWordCount?: unknown, status?: unknown }} patch
+ * @param {{ seq?: number | null, title?: string | null, summary?: string | null, targetWordCount?: unknown, status?: unknown, coverPath?: unknown }} patch
  */
 export function updateVolumeEntity(id, patch = {}) {
   const db = getDb();
@@ -161,6 +197,12 @@ export function updateVolumeEntity(id, patch = {}) {
     const status = normalizeVolumeStatus(patch.status);
     assignments.push('status = ?');
     values.push(status);
+  }
+  if (patch.coverPath !== undefined) {
+    // 同上：非法路径（绝对路径 / 含 .. / 非字符串）抛错且本次改动全部不落库。
+    const coverPath = normalizeCoverPath(patch.coverPath);
+    assignments.push('cover_path = ?');
+    values.push(coverPath);
   }
   if (assignments.length === 0) return current;
   assignments.push("updated_at = datetime('now')");

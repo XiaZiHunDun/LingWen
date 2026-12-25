@@ -3,6 +3,7 @@ import { initDb } from '@/lib/db.js';
 import { getBook } from '@/lib/repo.js';
 import {
   getVolumeEntity,
+  normalizeCoverPath,
   normalizeTargetWordCount,
   normalizeVolumeStatus,
   updateVolumeEntity,
@@ -19,8 +20,9 @@ function parseId(raw: string): number | null {
 /**
  * GET /api/volumes/[id] —— 读单个卷实体。
  *
- * 返回的 `volume` 原样透传表列，包括 `target_word_count` 与 `status`
- *（`status` 为 planning / writing / finalized，未设置为 null）。
+ * 返回的 `volume` 原样透传表列，包括 `target_word_count`、`status` 与 `coverPath`
+ *（`status` 为 planning / writing / finalized，未设置为 null；`coverPath` 为相对项目根的
+ * 封面路径如 `public/covers/vol1.jpg`，无封面时为 null）。
  */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -44,13 +46,16 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 }
 
 /**
- * PATCH /api/volumes/[id] —— 更新卷实体（title / summary / seq / targetWordCount / status）。
+ * PATCH /api/volumes/[id] —— 更新卷实体（title / summary / seq / targetWordCount / status / coverPath）。
  *
  * targetWordCount 口径：可空整数（>= 0）；null 表示清空目标，未传则不动该字段，
  * 负数 / 小数 / 非数字 / 布尔 / 对象等一律 400 且不落库。
  *
  * status 口径：planning / writing / finalized，或 null（= 未设置）；未传则不动该字段，
  * 其余任意值一律 400 且不落库（整个请求都不落库）。
+ *
+ * coverPath 口径：只允许相对项目根的路径（如 `public/covers/vol1.jpg`），
+ * null / 空串清空封面，含 `..` 或绝对路径一律 400 且不落库。
  */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -76,6 +81,7 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       summary?: string | null;
       targetWordCount?: number | null;
       status?: string | null;
+      coverPath?: string | null;
     } = {};
     if (body.seq !== undefined) {
       const seq = Number(body.seq);
@@ -106,6 +112,10 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     if (body.status !== undefined) {
       // 非法值抛 VolumeValidationError，由下面的 catch 统一回 400（此时尚未落库）。
       patch.status = normalizeVolumeStatus(body.status);
+    }
+    if (body.coverPath !== undefined) {
+      // 同上：绝对路径 / 含 `..` / 非字符串抛 VolumeValidationError → 400，且整个请求不落库。
+      patch.coverPath = normalizeCoverPath(body.coverPath);
     }
 
     const volume = updateVolumeEntity(volumeId, patch);
