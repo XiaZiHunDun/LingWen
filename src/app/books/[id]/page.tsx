@@ -895,6 +895,9 @@ export default function BookDetailPage() {
               chapterCount?: number;
               volumeChapterCount?: number;
               usedCache?: boolean;
+              usedVolumeCache?: boolean;
+              bookCacheStale?: boolean;
+              volumeCacheStale?: boolean;
               chars?: number;
               omitted?: boolean;
             };
@@ -1238,6 +1241,10 @@ export default function BookDetailPage() {
 
   // 当前章节始终从完整 chapters 里取：被筛掉时也保留选中态与编辑器内容。
   const selectedChapter = chapters.find((item) => item.id === selectedId) ?? null;
+
+  // 人物列表状态在此声明（早于下方 characterAppearanceMap）：避免「先用后声明」的 TDZ。
+  // 其余人物相关状态（加载态 / 错误 / 表单草稿）仍留在人物卡区块内。
+  const [characters, setCharacters] = useState<Character[]>([]);
 
   const characterAppearanceMap = useMemo(
     () => buildCharacterAppearanceMap(characters, chapters, selectedChapter),
@@ -1877,8 +1884,7 @@ export default function BookDetailPage() {
     }
   };
 
-  // 人物卡：列表 / 新增表单 / 行内编辑草稿 / 进行中标记 / 区块内错误。
-  const [characters, setCharacters] = useState<Character[]>([]);
+  // 人物卡：列表（声明在上方 characterAppearanceMap 之前）/ 新增表单 / 行内编辑草稿 / 进行中标记 / 区块内错误。
   const [charactersLoading, setCharactersLoading] = useState(false);
   const [characterError, setCharacterError] = useState<string | null>(null);
   const [newCharacter, setNewCharacter] = useState<CharacterDraft>(EMPTY_CHARACTER_DRAFT);

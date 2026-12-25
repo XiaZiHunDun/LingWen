@@ -147,7 +147,7 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
         : null;
 
     let rollupSummary = typeof book.rollupSummary === 'string' ? book.rollupSummary : '';
-    let rollupMetaRaw = book.rollupMeta ?? null;
+    let rollupMetaRaw: string | null = typeof book.rollupMeta === 'string' ? book.rollupMeta : null;
     let volumeRollupSummary: string | null = null;
     let volumeRollupKey: string | null = null;
     const title = typeof book.title === 'string' ? book.title : '';

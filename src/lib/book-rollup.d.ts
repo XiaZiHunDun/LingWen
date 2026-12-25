@@ -33,6 +33,70 @@ export declare function buildRollupPromptBlock(parts: {
 export declare function parseRollupMeta(raw: unknown): {
   throughChapterId: number | null;
   updatedAt: string | null;
+  volumes: Record<
+    string,
+    {
+      summary: string;
+      throughChapterId: number | null;
+      updatedAt: string | null;
+      volumeLabel: string;
+    }
+  >;
+};
+
+/** 卷级浓缩缓存条目（旧数据里字段可能缺失）。 */
+export declare type VolumeRollupEntry = {
+  summary?: string;
+  throughChapterId?: number | null;
+  updatedAt?: string | null;
+  volumeLabel?: string;
+};
+
+export declare function resolveVolumeRollupThroughChapterId(
+  chapters: object[],
+  currentChapter: object | null,
+): number | null;
+
+export declare function isVolumeRollupCacheFresh(
+  volumeEntry: VolumeRollupEntry | null | undefined,
+  chapters: object[],
+  currentChapter: object | null,
+): boolean;
+
+export declare function pickCachedVolumeRollup(
+  meta: ReturnType<typeof parseRollupMeta>,
+  chapters: object[],
+  currentChapter: object | null,
+): string;
+
+export declare function mergeRollupMetaForBook(
+  existingMetaRaw: unknown,
+  throughChapterId: number,
+  updatedAt: string,
+): string;
+
+export declare function mergeRollupMetaForVolume(
+  existingMetaRaw: unknown,
+  volumeKey: string,
+  entry: {
+    summary: string;
+    throughChapterId: number;
+    updatedAt: string;
+    volumeLabel: string;
+  },
+): string;
+
+export declare function evaluateRollupCacheStatus(
+  book: object | null | undefined,
+  chapters: object[],
+  currentChapter: object | null,
+): {
+  hasBookCache: boolean;
+  bookCacheFresh: boolean;
+  bookCacheStale: boolean;
+  hasVolumeCache: boolean;
+  volumeCacheFresh: boolean;
+  volumeCacheStale: boolean;
 };
 export declare function resolveRollupThroughChapterId(
   chapters: object[],

@@ -110,7 +110,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
 
     /** 待写入的字段（aliases 已是落库字符串）。 */
-    let values: { category?: string; title?: string; content?: string; aliases?: string } = {};
+    let values: {
+      category?: string;
+      title?: string;
+      content?: string;
+      aliases?: string;
+      foreshadowResolved?: boolean;
+    } = {};
     if (hasPlainField) {
       const normalized = normalizeBiblePatch(body);
       if (normalized.error !== null) {
