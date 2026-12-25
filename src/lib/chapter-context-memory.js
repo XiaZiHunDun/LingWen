@@ -3,6 +3,10 @@
  */
 
 import {
+  appearanceBoostScore,
+  buildCharacterAppearanceMap,
+} from './character-appearance.js';
+import {
   characterNameIndex,
   relationSummary,
 } from './character-relation.js';
@@ -69,6 +73,28 @@ export function isUnresolvedForeshadowBibleCategory(category) {
 }
 
 /**
+ * @param {object | null | undefined} entry
+ */
+export function isBibleForeshadowResolved(entry) {
+  if (entry === null || entry === undefined || typeof entry !== 'object') return false;
+  const flag = entry.foreshadowResolved;
+  if (flag === true || flag === 1) return true;
+  if (flag === false || flag === 0) return false;
+  return isResolvedForeshadowBibleCategory(entry.category);
+}
+
+/**
+ * 伏笔类且尚未回收（字段优先于分类命名）。
+ *
+ * @param {object | null | undefined} entry
+ */
+export function isUnresolvedForeshadowBibleEntry(entry) {
+  if (entry === null || entry === undefined || typeof entry !== 'object') return false;
+  if (!isForeshadowBibleCategory(entry.category)) return false;
+  return !isBibleForeshadowResolved(entry);
+}
+
+/**
  * 伏笔类设定从设定集主注入中拆出，改由结构化记忆块呈现。
  *
  * @param {object[]} bible
@@ -79,7 +105,7 @@ export function partitionBibleByForeshadow(bible) {
   if (!Array.isArray(bible)) return { main, foreshadow };
   for (const item of bible) {
     if (item === null || typeof item !== 'object') continue;
-    if (isUnresolvedForeshadowBibleCategory(item.category)) foreshadow.push(item);
+    if (isUnresolvedForeshadowBibleEntry(item)) foreshadow.push(item);
     else main.push(item);
   }
   return { main, foreshadow };
@@ -131,13 +157,19 @@ function isActiveCharacter(character) {
  * @param {string} relevanceText
  * @param {number} maxCount
  */
-export function selectCharactersForMemory(characters, relevanceText, maxCount = DEFAULT_MEMORY_MAX_CHARACTERS) {
+export function selectCharactersForMemory(
+  characters,
+  relevanceText,
+  maxCount = DEFAULT_MEMORY_MAX_CHARACTERS,
+  appearanceMap = undefined,
+) {
   const limit = maxCount > 0 ? Math.floor(maxCount) : DEFAULT_MEMORY_MAX_CHARACTERS;
   const needle = toText(relevanceText).replace(/\s+/g, ' ').trim().toLowerCase();
   const list = Array.isArray(characters) ? characters.filter(isActiveCharacter) : [];
   const scored = list.map((character) => ({
     character,
-    score: scoreCharacterMention(character, needle),
+    score:
+      scoreCharacterMention(character, needle) + appearanceBoostScore(appearanceMap, character),
     id: idOf(character),
   }));
   scored.sort((a, b) => {
@@ -205,6 +237,7 @@ function formatForeshadowLine(entry, lineLimit) {
  *   maxRelations?: number,
  *   maxForeshadow?: number,
  *   maxTimeline?: number,
+ *   appearanceMap?: Map<number, { chapterCount: number, mentionCount: number }>,
  * }} [params]
  * @returns {{ key: 'memory', label: string, content: string, chars: number } | null}
  */
@@ -214,10 +247,14 @@ export function buildStructuredMemoryBlock(params = {}) {
       ? Math.floor(params.maxChars)
       : DEFAULT_MEMORY_MAX_CHARS;
   const allCharacters = Array.isArray(params.characters) ? params.characters : [];
+  const appearanceMap =
+    params.appearanceMap ??
+    buildCharacterAppearanceMap(allCharacters, params.chapters ?? [], params.currentChapter ?? null);
   const characters = selectCharactersForMemory(
     allCharacters,
     toText(params.relevanceText),
     params.maxCharacters ?? DEFAULT_MEMORY_MAX_CHARACTERS,
+    appearanceMap,
   );
   const relations = selectRelationsForMemory(
     params.relations,
@@ -269,6 +306,18 @@ export function buildStructuredMemoryBlock(params = {}) {
     sections.push(
       `【未回收伏笔】\n${foreshadowEntries.map((entry) => formatForeshadowLine(entry, perLine)).join('\n')}`,
     );
+  }
+
+  const appearanceLines = [];
+  for (const character of characters) {
+    const id = idOf(character);
+    const row = appearanceMap.get(id);
+    if (row === undefined || row.mentionCount <= 0) continue;
+    const name = toText(character?.name).trim() || '未命名';
+    appearanceLines.push(`- ${name}：${row.chapterCount} 章 · ${row.mentionCount} 次提及`);
+  }
+  if (appearanceLines.length > 0) {
+    sections.push(`【出场统计（当前章之前）】\n${appearanceLines.slice(0, 10).join('\n')}`);
   }
 
   let body = sections.join('\n\n');

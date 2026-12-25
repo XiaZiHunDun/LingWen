@@ -43,6 +43,7 @@ const COLUMN_TO_FIELD = {
   updated_at: 'updatedAt',
   rollup_summary: 'rollupSummary',
   rollup_meta: 'rollupMeta',
+  foreshadow_resolved: 'foreshadowResolved',
 };
 
 /** camelCase → snake_case 的反向映射（写入方向使用）。 */
@@ -60,7 +61,12 @@ function mapRow(row) {
   /** @type {Record<string, unknown>} */
   const out = {};
   for (const [key, value] of Object.entries(row)) {
-    out[COLUMN_TO_FIELD[key] ?? key] = value;
+    const field = COLUMN_TO_FIELD[key] ?? key;
+    if (field === 'foreshadowResolved') {
+      out[field] = value === 1 || value === true;
+      continue;
+    }
+    out[field] = value;
   }
   return out;
 }
@@ -320,10 +326,17 @@ export function updateBible(id, patch = {}) {
   const db = getDb();
   const assignments = [];
   const params = [];
-  for (const field of ['category', 'title', 'content', 'aliases']) {
+  for (const field of ['category', 'title', 'content', 'aliases', 'foreshadowResolved']) {
     if (patch[field] !== undefined) {
-      assignments.push(`${field} = ?`);
-      params.push(field === 'aliases' ? aliasesToColumn(patch[field]) : patch[field]);
+      const column = FIELD_TO_COLUMN[field] ?? field;
+      assignments.push(`${column} = ?`);
+      if (field === 'aliases') {
+        params.push(aliasesToColumn(patch[field]));
+      } else if (field === 'foreshadowResolved') {
+        params.push(patch[field] === true || patch[field] === 1 ? 1 : 0);
+      } else {
+        params.push(patch[field]);
+      }
     }
   }
   if (assignments.length === 0) return null;

@@ -27,6 +27,11 @@ import {
   relationSummary,
 } from '../../../lib/character-relation.js';
 import { evaluateRollupCacheStatus } from '../../../lib/book-rollup.js';
+import { buildCharacterAppearanceMap } from '../../../lib/character-appearance.js';
+import {
+  isBibleForeshadowResolved,
+  isForeshadowBibleCategory,
+} from '../../../lib/chapter-context-memory.js';
 
 interface Book {
   id: number;
@@ -78,6 +83,8 @@ interface BibleItem {
   content: string | null;
   /** 别名：GET 返回数组（string[]），字段缺省时按 [] 处理（旧数据 / 未设置别名）。 */
   aliases?: string[];
+  /** 伏笔类条目：true 表示已回收，不再进入结构化记忆的「未回收伏笔」。 */
+  foreshadowResolved?: boolean;
 }
 
 /** 人物卡（GET /api/books/[id]/characters 的 characters 元素）。 */
@@ -1231,6 +1238,11 @@ export default function BookDetailPage() {
 
   // 当前章节始终从完整 chapters 里取：被筛掉时也保留选中态与编辑器内容。
   const selectedChapter = chapters.find((item) => item.id === selectedId) ?? null;
+
+  const characterAppearanceMap = useMemo(
+    () => buildCharacterAppearanceMap(characters, chapters, selectedChapter),
+    [characters, chapters, selectedChapter],
+  );
   const charCount = editContent.replace(/\s/g, '').length;
   const markdownPreviewHtml = useMemo(
     () => renderMarkdownPreview(editContent),
@@ -2210,6 +2222,8 @@ export default function BookDetailPage() {
   // 改名同步：记住编辑开始时的原标题，并记录是否勾选「同时替换全书正文与大纲」。
   const [bibleOriginalTitle, setBibleOriginalTitle] = useState('');
   const [bibleReplaceInBook, setBibleReplaceInBook] = useState(false);
+  const [bibleEditForeshadowResolved, setBibleEditForeshadowResolved] = useState(false);
+  const [togglingForeshadowId, setTogglingForeshadowId] = useState<number | null>(null);
 
   // 设定集筛选：搜索 + 分类叠加，正在编辑的那条始终保留（只影响展示）
   const bibleCategories = useMemo(() => collectBibleCategories(bible), [bible]);
@@ -2233,6 +2247,7 @@ export default function BookDetailPage() {
     setBibleEditAliases((item.aliases ?? []).join('，'));
     setBibleOriginalTitle(item.title ?? '');
     setBibleReplaceInBook(false);
+    setBibleEditForeshadowResolved(isBibleForeshadowResolved(item));
   };
 
   const cancelBibleEdit = () => {
@@ -2243,6 +2258,28 @@ export default function BookDetailPage() {
     setBibleEditAliases('');
     setBibleOriginalTitle('');
     setBibleReplaceInBook(false);
+    setBibleEditForeshadowResolved(false);
+  };
+
+  const handleToggleForeshadowResolved = async (item: BibleItem) => {
+    if (!isForeshadowBibleCategory(item.category)) return;
+    setActionError(null);
+    setTogglingForeshadowId(item.id);
+    try {
+      const next = !isBibleForeshadowResolved(item);
+      const res = await fetch(`/api/bible/${item.id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ foreshadowResolved: next }),
+      });
+      if (!res.ok) throw new Error(await readErrorMessage(res));
+      await refreshBible();
+      showNotice(next ? '伏笔已标记为已回收' : '伏笔已标记为未回收');
+    } catch (err) {
+      setActionError(toMessage(err));
+    } finally {
+      setTogglingForeshadowId(null);
+    }
   };
 
   // 保存设定集条目：PATCH /api/bible/[id]，成功后刷新列表；标题为空时前端先拦一道。
@@ -2266,6 +2303,9 @@ export default function BookDetailPage() {
           content: bibleEditContent,
           aliases: bibleEditAliases,
           replaceInBook: titleChanged && bibleReplaceInBook,
+          ...(isForeshadowBibleCategory(bibleEditCategory)
+            ? { foreshadowResolved: bibleEditForeshadowResolved }
+            : {}),
         }),
       });
       if (!res.ok) throw new Error(await readErrorMessage(res));
@@ -5808,6 +5848,22 @@ export default function BookDetailPage() {
                         {row.description !== null && row.description.trim() !== '' ? (
                           <p className="character-desc">{row.description}</p>
                         ) : null}
+                        {(() => {
+                          const stat = characterAppearanceMap.get(row.id);
+                          const chapterCount = stat?.chapterCount ?? 0;
+                          const mentionCount = stat?.mentionCount ?? 0;
+                          const label =
+                            selectedId === null
+                              ? '全书出场'
+                              : '截至当前章之前';
+                          return (
+                            <p className="muted character-appearance-stat">
+                              {mentionCount > 0
+                                ? `${label}：${chapterCount} 章 · ${mentionCount} 次提及`
+                                : `${label}：尚未出场`}
+                            </p>
+                          );
+                        })()}
                         <div className="character-actions">
                           <button
                             type="button"
@@ -6294,6 +6350,23 @@ export default function BookDetailPage() {
                           boxSizing: 'border-box',
                         }}
                       />
+                      {isForeshadowBibleCategory(bibleEditCategory) ? (
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'flex-start',
+                            gap: 6,
+                            fontSize: 13,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={bibleEditForeshadowResolved}
+                            onChange={(e) => setBibleEditForeshadowResolved(e.target.checked)}
+                          />
+                          <span>伏笔已回收（不再注入「未回收伏笔」记忆块，回到主设定块）</span>
+                        </label>
+                      ) : null}
                       {bibleEditTitle.trim() !== '' &&
                       bibleEditTitle.trim() !== bibleOriginalTitle.trim() ? (
                         <label
@@ -6352,6 +6425,30 @@ export default function BookDetailPage() {
                       <div>{bibleHead(item)}</div>
                       {item.content !== null && item.content.trim() !== '' ? (
                         <p className="muted">{bibleSnippet(item.content)}</p>
+                      ) : null}
+                      {isForeshadowBibleCategory(item.category) ? (
+                        <label
+                          style={{
+                            display: 'flex',
+                            alignItems: 'center',
+                            gap: 6,
+                            fontSize: 13,
+                          }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={isBibleForeshadowResolved(item)}
+                            disabled={togglingForeshadowId === item.id}
+                            onChange={() => {
+                              void handleToggleForeshadowResolved(item);
+                            }}
+                          />
+                          <span>
+                            {isBibleForeshadowResolved(item)
+                              ? '已回收（主设定块 / 不进未回收伏笔）'
+                              : '未回收（注入结构化记忆）'}
+                          </span>
+                        </label>
                       ) : null}
                       <div style={{ display: 'flex', flexWrap: 'wrap', gap: 8, minWidth: 0 }}>
                         <button

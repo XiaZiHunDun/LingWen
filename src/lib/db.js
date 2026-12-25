@@ -58,7 +58,8 @@ CREATE TABLE IF NOT EXISTS bible (
   category  TEXT,
   title     TEXT,
   content   TEXT,
-  aliases   TEXT
+  aliases   TEXT,
+  foreshadow_resolved INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS idx_bible_book ON bible (book_id);
 
@@ -263,6 +264,7 @@ function migrate(db) {
   // chapters.volume：自由文本卷名（如「第一卷 风起」），老库在此自动补列。
   ensureColumn(db, 'chapters', 'volume', 'TEXT');
   ensureColumn(db, 'chapters', 'volume_id', 'INTEGER REFERENCES volumes(id) ON DELETE SET NULL');
+  ensureColumn(db, 'bible', 'foreshadow_resolved', 'INTEGER NOT NULL DEFAULT 0');
   // chapters.version：乐观锁版本号，老库补列后既有行默认 1。
   ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
   backfillVolumeEntitiesIfNeeded(db);

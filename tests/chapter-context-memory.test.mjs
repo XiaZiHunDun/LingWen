@@ -3,6 +3,7 @@ import { test } from 'node:test';
 
 import {
   buildStructuredMemoryBlock,
+  isBibleForeshadowResolved,
   isForeshadowBibleCategory,
   partitionBibleByForeshadow,
   scoreCharacterMention,
@@ -96,4 +97,28 @@ test('partitionBibleByForeshadow 排除已回收分类', () => {
   assert.equal(main.length, 1);
   assert.equal(foreshadow.length, 1);
   assert.equal(main[0].title, 'A');
+});
+
+test('partitionBibleByForeshadow 尊重 foreshadowResolved 字段', () => {
+  const { main, foreshadow } = partitionBibleByForeshadow([
+    { category: '伏笔', title: '已标记', foreshadowResolved: true },
+    { category: '伏笔', title: '未标记', foreshadowResolved: false },
+  ]);
+  assert.equal(main.length, 1);
+  assert.equal(foreshadow.length, 1);
+  assert.equal(main[0].title, '已标记');
+  assert.equal(foreshadow[0].title, '未标记');
+  assert.equal(isBibleForeshadowResolved({ category: '伏笔', foreshadowResolved: true }), true);
+});
+
+test('buildStructuredMemoryBlock 含出场统计段落', () => {
+  const block = buildStructuredMemoryBlock({
+    characters: [{ id: 1, name: '林一', status: 'active' }],
+    chapters: [{ id: 1, seq: 1, content: '林一开口' }, { id: 2, seq: 2, content: '' }],
+    currentChapter: { id: 2, seq: 2 },
+    relevanceText: '',
+  });
+  assert.ok(block !== null);
+  assert.match(block.content, /出场统计/);
+  assert.match(block.content, /林一：1 章/);
 });

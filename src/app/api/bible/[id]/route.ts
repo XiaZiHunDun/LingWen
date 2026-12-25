@@ -101,7 +101,11 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       Object.prototype.hasOwnProperty.call(body, field),
     );
     const hasAliases = Object.prototype.hasOwnProperty.call(body, 'aliases');
-    if (!hasPlainField && !hasAliases) {
+    const hasForeshadowResolved = Object.prototype.hasOwnProperty.call(body, 'foreshadowResolved');
+    if (hasForeshadowResolved && typeof body.foreshadowResolved !== 'boolean') {
+      return NextResponse.json({ error: 'foreshadowResolved 必须是布尔值' }, { status: 400 });
+    }
+    if (!hasPlainField && !hasAliases && !hasForeshadowResolved) {
       return NextResponse.json({ error: '没有可更新的字段' }, { status: 400 });
     }
 
@@ -113,6 +117,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
         return NextResponse.json({ error: normalized.error }, { status: 400 });
       }
       values = { ...normalized.values };
+    }
+    if (hasForeshadowResolved) {
+      values.foreshadowResolved = body.foreshadowResolved === true;
     }
     if (hasAliases) {
       // 与标题相同的别名不入库；未传 title 时拿数据库里的旧标题做比较。
