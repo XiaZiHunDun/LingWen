@@ -40,6 +40,7 @@ import {
   parseVolumeTargetInput,
   VOLUME_STATUS_OPTIONS,
 } from '../../../../lib/volume-stats.js';
+import { orderVolumeListItems } from '../../../../lib/volume-order.js';
 import { volumeMatchKey } from '../../../../lib/volume-match.js';
 
 type ChapterRow = {
@@ -115,8 +116,12 @@ export default function VolumeManagerPage() {
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
-  // 卷列表：按全部章节汇总章节数与总字数，空卷（含未分卷占位）也会列出。
-  const volumeList = useMemo(() => buildVolumeList(chapters), [chapters]);
+  // 卷列表：按全部章节汇总章节数与总字数，空卷（含未分卷占位）也会列出；
+  // 再按卷实体 seq 排序（实体卷 seq 升序 → 无实体卷 → 未分卷固定最后）。
+  const volumeList = useMemo(
+    () => orderVolumeListItems(buildVolumeList(chapters), volumeEntities),
+    [chapters, volumeEntities],
+  );
   // 全书汇总行：总卷数 / 总章数 / 总字数 / 定稿章数 + 定稿占比（空书为 0 卷 · 0 章 · 0 字 · 0%）。
   const bookSummary = useMemo(() => buildBookVolumeSummary(volumeList), [volumeList]);
 
