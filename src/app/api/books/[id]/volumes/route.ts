@@ -24,6 +24,12 @@ function parseId(raw: string): number | null {
   return value;
 }
 
+/**
+ * GET /api/books/[id]/volumes —— 列出本书的卷实体。
+ *
+ * 返回的 `volumes` 是 volumes 表行的原样透传，包含 `target_word_count` 与 `status`
+ *（`status` 为 planning / writing / finalized，未设置为 null），顺带按 seq / id 排序。
+ */
 export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     initDb();

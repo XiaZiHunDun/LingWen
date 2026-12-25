@@ -1,9 +1,9 @@
 /**
- * 卷实体表读写（读前会 sync；写 summary/title/seq/targetWordCount）。
+ * 卷实体表读写（读前会 sync；写 summary/title/seq/targetWordCount/status）。
  *
  * 行映射：snake_case 列名里只有 book_id / match_key / created_at / updated_at
- * 会转成 camelCase，其余列（id / seq / title / summary / target_word_count）原样透传，
- * 因此 `listVolumeEntities` / `getVolumeEntity` 的返回对象带 `target_word_count`。
+ * 会转成 camelCase，其余列（id / seq / title / summary / target_word_count / status）原样透传，
+ * 因此 `listVolumeEntities` / `getVolumeEntity` 的返回对象带 `target_word_count` 与 `status`。
  */
 
 import { getDb } from './db.js';
@@ -20,6 +20,12 @@ const VOLUME_COLUMN_TO_FIELD = {
 
 /** 卷目标字数校验失败的统一文案。 */
 export const TARGET_WORD_COUNT_ERROR = 'targetWordCount 必须是非负整数或 null';
+
+/** 卷状态（`volumes.status`）合法取值：策划中 / 写作中 / 已定稿。 */
+export const VOLUME_STATUSES = /** @type {const} */ (['planning', 'writing', 'finalized']);
+
+/** 卷状态校验失败的统一文案。 */
+export const VOLUME_STATUS_ERROR = 'status 必须是 planning / writing / finalized 或 null';
 
 /**
  * 卷目标字数的入参校验错误（供路由层识别并回 400）。
@@ -61,6 +67,31 @@ export function normalizeTargetWordCount(value) {
 }
 
 /**
+ * 校验并归一卷状态（`volumes.status`）。
+ *
+ * 口径：
+ *   - `null` → 清空状态（落库为 NULL = 未设置）；
+ *   - `'planning'` / `'writing'` / `'finalized'`（允许首尾空白）→ 原值；
+ *   - 其余一律非法：其它字符串（含 `''`、大小写不符、`'draft'` 等）、数字、布尔、对象、数组、
+ *     undefined 等，抛 `VolumeValidationError`（路由层统一回收 400，且不落库）。
+ *
+ * 注意：与 `normalizeTargetWordCount` 的 `{ ok, ... }` 返回风格不同，这里按调用方约定直接抛错。
+ *
+ * @param {unknown} value 原始入参
+ * @returns {'planning' | 'writing' | 'finalized' | null}
+ */
+export function normalizeVolumeStatus(value) {
+  if (value === null) return null;
+  if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (/** @type {readonly string[]} */ (VOLUME_STATUSES).includes(trimmed)) {
+      return /** @type {'planning' | 'writing' | 'finalized'} */ (trimmed);
+    }
+  }
+  throw new VolumeValidationError(VOLUME_STATUS_ERROR);
+}
+
+/**
  * @param {Record<string, unknown> | null | undefined} row
  */
 function mapVolumeRow(row) {
@@ -95,7 +126,7 @@ export function listVolumeEntities(bookId) {
 
 /**
  * @param {number} id
- * @param {{ seq?: number | null, title?: string | null, summary?: string | null, targetWordCount?: unknown }} patch
+ * @param {{ seq?: number | null, title?: string | null, summary?: string | null, targetWordCount?: unknown, status?: unknown }} patch
  */
 export function updateVolumeEntity(id, patch = {}) {
   const db = getDb();
@@ -124,6 +155,12 @@ export function updateVolumeEntity(id, patch = {}) {
     if (!normalized.ok) throw new VolumeValidationError(normalized.error);
     assignments.push('target_word_count = ?');
     values.push(normalized.value);
+  }
+  if (patch.status !== undefined) {
+    // 非法值抛 VolumeValidationError；抛错发生在 UPDATE 之前，因此本次改动全部不落库。
+    const status = normalizeVolumeStatus(patch.status);
+    assignments.push('status = ?');
+    values.push(status);
   }
   if (assignments.length === 0) return current;
   assignments.push("updated_at = datetime('now')");

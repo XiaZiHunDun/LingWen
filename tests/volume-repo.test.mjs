@@ -14,7 +14,13 @@ import {
   renameVolume,
   updateChapter,
 } from '../src/lib/repo.js';
-import { updateVolumeEntity } from '../src/lib/volume-entity.js';
+import {
+  normalizeVolumeStatus,
+  updateVolumeEntity,
+  VOLUME_STATUS_ERROR,
+  VOLUME_STATUSES,
+  VolumeValidationError,
+} from '../src/lib/volume-entity.js';
 
 test('createChapter / updateChapter 读写 volume', (t) => {
   closeDb();
@@ -212,3 +218,176 @@ test('updateVolumeEntity 读写 target_word_count，非法值校验失败且不�
   assert.equal(after[1].target_word_count, null);
   assert.equal(Number(after[1].id), otherId);
 });
+
+/**
+ * volumes.status 的老库补列：
+ * 老的 volumes 表（无 status）打开时由 ensureColumn 幂等补出该列，
+ * 既有卷行一条不丢（status 为 NULL = 未设置），重复打开无副作用。
+ */
+test('老库升级会补上 volumes.status 列，既有卷行不丢', (t) => {
+  closeDb();
+  const dir = mkdtempSync(join(tmpdir(), 'lingwen-volume-status-'));
+  const file = join(dir, 'legacy-volume-status.db');
+  t.after(() => {
+    closeDb();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  const legacy = new BetterSqlite3(file);
+  legacy.exec(`CREATE TABLE volumes (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    book_id INTEGER NOT NULL,
+    seq INTEGER DEFAULT 0,
+    title TEXT NOT NULL,
+    summary TEXT,
+    target_word_count INTEGER,
+    match_key TEXT NOT NULL,
+    created_at TEXT,
+    updated_at TEXT
+  )`);
+  // 老库已完成卷实体回填（真实老库即此形态），避免 backfill 把下面的既有卷行清掉。
+  legacy.exec('CREATE TABLE app_settings (key TEXT PRIMARY KEY, value TEXT)');
+  legacy.exec("INSERT INTO app_settings (key, value) VALUES ('volume_entities_v1', '1')");
+  legacy.exec(
+    `INSERT INTO volumes (book_id, seq, title, summary, target_word_count, match_key, created_at, updated_at)
+     VALUES (1, 0, '卷一', '旧简介', 80000, '卷一', datetime('now'), datetime('now'))`,
+  );
+  legacy.close();
+
+  const db = initDb(file);
+  const columns = db
+    .prepare('PRAGMA table_info(volumes)')
+    .all()
+    .map((row) => row.name);
+  assert.ok(
+    columns.includes('status'),
+    `volumes 应补出 status 列，实际：${columns.join(', ')}`,
+  );
+  const row = db.prepare('SELECT title, summary, target_word_count, status FROM volumes').get();
+  assert.equal(row.title, '卷一');
+  assert.equal(row.summary, '旧简介');
+  assert.equal(row.target_word_count, 80000);
+  // 补列后既有卷行的状态是 NULL（= 未设置），历史数据不被默认值覆盖
+  assert.equal(row.status, null);
+
+  // 幂等：再打开一次不报错、不丢列、不丢数据
+  closeDb();
+  const again = initDb(file);
+  const againColumns = again
+    .prepare('PRAGMA table_info(volumes)')
+    .all()
+    .map((r) => r.name);
+  assert.ok(againColumns.includes('status'));
+  assert.equal(
+    again.prepare('SELECT COUNT(*) AS n FROM volumes WHERE title = ?').get('卷一').n,
+    1,
+  );
+});
+
+test('normalizeVolumeStatus：合法值原样返回，null 清空，其余值抛 VolumeValidationError', () => {
+  assert.deepEqual([...VOLUME_STATUSES], ['planning', 'writing', 'finalized']);
+  assert.equal(normalizeVolumeStatus(null), null);
+  for (const value of ['planning', 'writing', 'finalized']) {
+    assert.equal(normalizeVolumeStatus(value), value);
+  }
+  // 首尾空白宽容（与项目其它文本字段口径一致）
+  assert.equal(normalizeVolumeStatus('  writing  '), 'writing');
+
+  const badValues = [
+    undefined,
+    '',
+    '   ',
+    'draft',
+    'done',
+    'PLANNING',
+    'planning,writing',
+    'unknown',
+    0,
+    1,
+    true,
+    false,
+    {},
+    { status: 'planning' },
+    [],
+    ['planning'],
+  ];
+  for (const bad of badValues) {
+    assert.throws(
+      () => normalizeVolumeStatus(bad),
+      (err) => err instanceof VolumeValidationError && err.message === VOLUME_STATUS_ERROR,
+      `${JSON.stringify(bad)} 应校验失败`,
+    );
+  }
+});
+
+test('updateVolumeEntity 读写 status，非法值校验失败且不落库', (t) => {
+  closeDb();
+  initDb(':memory:');
+  t.after(() => closeDb());
+  const book = createBook({ title: '卷状态' });
+  const bookId = Number(book.id);
+  createChapter({ bookId, seq: 1, title: 'A', volume: '卷一' });
+  createChapter({ bookId, seq: 2, title: 'B', volume: '卷二' });
+
+  const volumes = listVolumes(bookId);
+  assert.equal(volumes.length, 2);
+  // 未设置时是 null
+  assert.equal(volumes[0].status, null);
+  assert.equal(volumes[1].status, null);
+  const volumeId = Number(volumes[0].id);
+  const otherId = Number(volumes[1].id);
+
+  // 三个合法值都能写入并读回
+  for (const value of ['planning', 'writing', 'finalized']) {
+    assert.equal(updateVolumeEntity(volumeId, { status: value }).status, value);
+    assert.equal(listVolumes(bookId)[0].status, value);
+  }
+  assert.equal(updateVolumeEntity(volumeId, { status: '  writing  ' }).status, 'writing');
+
+  // 写其它字段不影响已设的 status；写 status 也不丢目标字数
+  updateVolumeEntity(volumeId, { targetWordCount: 120000 });
+  const summary = updateVolumeEntity(volumeId, { summary: '新简介' });
+  assert.equal(summary.summary, '新简介');
+  assert.equal(summary.status, 'writing');
+  assert.equal(summary.target_word_count, 120000);
+
+  // null 清空状态（= 未设置）
+  assert.equal(updateVolumeEntity(volumeId, { status: null }).status, null);
+  assert.equal(listVolumes(bookId)[0].status, null);
+
+  updateVolumeEntity(volumeId, { status: 'finalized' });
+  const badValues = ['draft', 'done', '', '   ', 'PLANNING', 1, true, {}, [], ['writing']];
+  for (const bad of badValues) {
+    assert.throws(
+      () => updateVolumeEntity(volumeId, { status: bad }),
+      (err) => err instanceof VolumeValidationError && err.message === VOLUME_STATUS_ERROR,
+      `${JSON.stringify(bad)} 应校验失败`,
+    );
+  }
+
+  // 非法值不落库，也不影响其它卷
+  const after = listVolumes(bookId);
+  assert.equal(after[0].status, 'finalized');
+  assert.equal(after[1].status, null);
+  assert.equal(Number(after[1].id), otherId);
+});
+
+test('混合 patch：targetWordCount 合法而 status 非法时整条不落库', (t) => {
+  closeDb();
+  initDb(':memory:');
+  t.after(() => closeDb());
+  const book = createBook({ title: '卷状态混合校验' });
+  const bookId = Number(book.id);
+  createChapter({ bookId, seq: 1, title: 'A', volume: '卷一' });
+  const volumeId = Number(listVolumes(bookId)[0].id);
+
+  updateVolumeEntity(volumeId, { status: 'planning', targetWordCount: 30000 });
+  assert.throws(
+    () => updateVolumeEntity(volumeId, { targetWordCount: 99999, status: 'nope' }),
+    VolumeValidationError,
+  );
+  const current = listVolumes(bookId)[0];
+  assert.equal(current.target_word_count, 30000);
+  assert.equal(current.status, 'planning');
+});
+
