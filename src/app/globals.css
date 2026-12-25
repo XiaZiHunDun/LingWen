@@ -2185,6 +2185,30 @@ code {
   font-size: 12px;
   word-break: break-word;
 }
+
+.volume-manager-summary-edit {
+  margin-top: 0.65rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.4rem;
+  max-width: 42rem;
+}
+
+.volume-manager-summary-label {
+  font-size: 12px;
+  color: var(--muted, #6b7280);
+}
+
+.volume-manager-summary-input {
+  width: 100%;
+  font: inherit;
+  line-height: 1.45;
+  padding: 0.45rem 0.55rem;
+  border-radius: 6px;
+  border: 1px solid var(--border, #ddd);
+  resize: vertical;
+  min-height: 4.5rem;
+}
 /* === /volume-manager === */
 
 /* 书籍工作区顶部导航（books/[id]/layout.tsx） */
