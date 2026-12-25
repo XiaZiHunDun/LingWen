@@ -399,3 +399,34 @@ test('卷名与章节标题在 nav 中做 XML 转义', () => {
   assert.ok(!nav.includes('<山海>'), '不应出现未转义的裸 <山海>');
   assert.ok(!nav.includes('卷一 & <山海>'), '不应出现未转义的裸卷名');
 });
+
+test('volumes 缺失 / 非数组 / 不匹配时，卷文档保持「仅 <h1>卷名</h1>」', () => {
+  const chapters = [
+    { seq: 1, title: '甲', content: '一', volume: '卷一' },
+    { seq: 2, title: '乙', content: '二', volume: '卷二' },
+  ];
+  for (const volumes of [undefined, null, 'not-an-array', { title: '卷一', summary: '简介' }, []]) {
+    const { buffer } = buildBookEpub({ book: sampleBook, chapters, volumes });
+    assert.equal(
+      entryText(buffer, 'OEBPS/volume-1.xhtml').includes('<body><h1>卷一</h1></body>'),
+      true,
+      `volumes=${JSON.stringify(volumes)} 时卷文档应只有 h1`,
+    );
+    assert.equal(
+      entryText(buffer, 'OEBPS/volume-2.xhtml').includes('<body><h1>卷二</h1></body>'),
+      true,
+    );
+  }
+
+  // volumes 里的卷名与章节卷名不匹配（match_key 口径不等）→ 同样不生成扉页
+  const { buffer } = buildBookEpub({
+    book: sampleBook,
+    chapters,
+    volumes: [{ title: '卷一 ', match_key: '卷一 别名', summary: '不会命中' }],
+  });
+  assert.equal(
+    entryText(buffer, 'OEBPS/volume-1.xhtml').includes('<body><h1>卷一</h1></body>'),
+    true,
+  );
+  assert.ok(!entryText(buffer, 'OEBPS/volume-1.xhtml').includes('titlepage'));
+});

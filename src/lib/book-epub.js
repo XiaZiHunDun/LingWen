@@ -14,7 +14,9 @@
  *
  * 卷（volume）：先构造按阅读顺序排列的 docs 列表（卷文档 + 章节文档），
  * 再由它派生 manifest / spine / nav，避免编号与顺序错位。
- * 卷文档 id 依次 volume-1、volume-2…（内容为 `<h1>卷名</h1>`）；
+ * 卷文档 id 依次 volume-1、volume-2…（内容为 `<h1>卷名</h1>`；若入参带 `volumes`
+ * 且对应卷有非空 summary，则用 book-epub-volume.js 的 buildVolumeTitlePageHtml
+ * 输出带 `epub:type="titlepage"` 的扉页——无 volumes / 无 summary 时输出与旧版逐字节一致）；
  * 章节 id 始终是 chapter-N（N = 章节下标 + 1，与有无卷无关）。
  * 全书无卷时输出与旧版完全一致。
  * nav（nav.xhtml）有卷时为两级嵌套目录（卷父项 + 该卷章节子项），
@@ -27,6 +29,7 @@ import { countWords } from './wordcount.js';
 import { escapeXmlText } from './book-docx.js';
 import { buildZip } from './zip-store.js';
 import { outlineEntryLines, bibleEntryLines } from './book-export.js';
+import { lookupVolumeSummary, buildVolumeTitlePageHtml } from './book-epub-volume.js';
 
 /** EPUB 规定的 mimetype 内容与 MIME type。 */
 export const EPUB_CONTENT_TYPE = 'application/epub+zip';
@@ -131,15 +134,20 @@ function xhtmlDocument(documentTitle, body, head = '') {
 /**
  * 生成整本书的 .epub（纯内存，不读写数据库 / 文件系统）。
  *
- * @param {{ book?: unknown, chapters?: unknown, outlines?: unknown, bible?: unknown }} [input]
+ * @param {{ book?: unknown, chapters?: unknown, outlines?: unknown, bible?: unknown,
+ *   volumes?: unknown }} [input]
+ *   `volumes`：可选的 volumes 实体行数组（含 `title` 与 `matchKey` / `match_key`、`summary`），
+ *   仅用于给卷扉页取卷简介；缺失或无 summary 时卷文档只输出 `<h1>卷名</h1>`。
  * @param {{ includeOutline?: boolean, includeBible?: boolean }} [options]
  *   仅在显式传 true 时输出对应附录（口径与 book-export.js 一致，默认不输出）
  * @returns {{ buffer: Buffer, filename: string, contentType: string,
  *   chapterCount: number, wordCount: number }}
  */
-export function buildBookEpub({ book, chapters, outlines, bible } = {}, options = {}) {
+export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {}, options = {}) {
   const source = book !== null && typeof book === 'object' ? book : {};
   const list = Array.isArray(chapters) ? chapters : [];
+  /** volumes 实体行：只用于按卷名查 summary，缺省 / 非法按空数组处理。 */
+  const volumeRows = Array.isArray(volumes) ? volumes : [];
   const settings = options !== null && typeof options === 'object' ? options : {};
   const includeOutline = settings.includeOutline === true;
   const includeBible = settings.includeBible === true;
@@ -160,6 +168,8 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
       heading: `第 ${chapterSeq(row.seq, index)} 章 ${titleOr(row.title, '未命名')}`,
       content: row.content,
       volume: volumeOf(row.volume),
+      // 原始卷名留给 volumes 实体匹配（match_key 只剥首尾空白，不压缩中间空白）。
+      volumeRaw: text(row.volume),
     };
   });
 
@@ -184,7 +194,7 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
    * 按阅读顺序排列的文档列表：卷文档（卷变化时插入）+ 章节文档。
    * manifest / spine / nav 全部由它派生，保证编号与顺序一致。
    * @type {Array<{ id: string, href: string, label: string, kind: 'volume' | 'chapter',
-   *   heading?: string, content?: unknown }>}
+   *   heading?: string, content?: unknown, summary?: string | null }>}
    */
   const docs = [];
   let previousVolume = '';
@@ -197,6 +207,7 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
         href: `volume-${volumeCount}.xhtml`,
         label: item.volume,
         kind: 'volume',
+        summary: lookupVolumeSummary(item.volumeRaw, volumeRows),
       });
     }
     previousVolume = item.volume;
@@ -331,11 +342,18 @@ export function buildBookEpub({ book, chapters, outlines, bible } = {}, options 
   // 6. 卷文档（volume-N.xhtml）+ 章节文档（chapter-N.xhtml），顺序与 docs 一致。
   for (const doc of docs) {
     if (doc.kind === 'volume') {
+      // 有卷简介时输出扉页（epub:type="titlepage" + 简介段落）；
+      // 无 volumes / 该卷无 summary 时保持旧版：body 里只有 <h1>卷名</h1>。
+      const volumeSummary = typeof doc.summary === 'string' ? doc.summary : '';
+      const volumeBody =
+        volumeSummary.trim() === ''
+          ? `<h1>${escapeXmlText(doc.label)}</h1>`
+          : buildVolumeTitlePageHtml({ volumeTitle: doc.label, volumeSummary });
       entries.push({
         name: `${OEBPS}/${doc.id}.xhtml`,
         data: xhtmlDocument(
           doc.label,
-          `<h1>${escapeXmlText(doc.label)}</h1>`,
+          volumeBody,
           '<link rel="stylesheet" type="text/css" href="style.css"/>',
         ),
       });
