@@ -1,12 +1,13 @@
 import { register } from 'node:module';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { resolve as resolvePath } from 'node:path';
 
 /**
  * 由 tests/book-export-epub-volume.test.mjs 以 `node --experimental-strip-types` 子进程运行：
- * 注册极简 loader 解析 `@/` 别名，真实落库（建书 + 卷实体含 summary + 带卷章节），
+ * 注册极简 loader 解析 `@/` 别名，真实落库（建书 + 卷实体含 summary / coverPath + 带卷章节），
  * 再直接调用 GET /api/books/[id]/export?format=epub 路由，把 EPUB 以 base64 传出，
- * 供上层测试解压断言 volume-N.xhtml 里的卷扉页简介段落。
+ * 供上层测试解压断言 volume-N.xhtml 里的卷扉页简介段落与卷封面图片。
  */
 const srcRoot = fileURLToPath(new URL('../../src', import.meta.url));
 const loaderSource = `
@@ -57,6 +58,22 @@ const volumeRows = volumeEntity.listVolumeEntities(book.id);
 const first = volumeRows.find((row) => row.matchKey === '第一卷 风起');
 if (first === undefined) throw new Error('未找到第一卷实体');
 volumeEntity.updateVolumeEntity(first.id, { summary: '风起于青萍之末。\n\n少年负剑出山。' });
+const second = volumeRows.find((row) => row.matchKey === '第二卷 云涌');
+if (second === undefined) throw new Error('未找到第二卷实体');
+
+// —— 卷封面 fixture：真实写一张 1x1 PNG 到项目根（data/*.tmp 已被 .gitignore 忽略），
+// 第一卷指向存在的图片（应进 EPUB 的 OEBPS/images/），第二卷指向不存在的文件（应跳过但不报错）。
+const COVER_DIR = 'data/cover-fixtures.tmp';
+const COVER_PATH = `${COVER_DIR}/vol1.png`;
+const MISSING_COVER_PATH = `${COVER_DIR}/not-exists.png`;
+const COVER_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==',
+  'base64',
+);
+mkdirSync(COVER_DIR, { recursive: true });
+writeFileSync(COVER_PATH, COVER_PNG);
+volumeEntity.updateVolumeEntity(first.id, { coverPath: COVER_PATH });
+volumeEntity.updateVolumeEntity(second.id, { coverPath: MISSING_COVER_PATH });
 
 // 回归用：无卷书。
 const plainBook = repo.createBook({ title: '无卷书' });
@@ -83,6 +100,15 @@ async function exportBook(bookId, query = '') {
 }
 
 const aggregate = repo.getBookExport(book.id);
+let epub = null;
+let plainEpub = null;
+try {
+  epub = await exportBook(book.id, '?format=epub');
+  plainEpub = await exportBook(plainBook.id, '?format=epub');
+} finally {
+  // 清理本次验收的临时封面目录（不在仓库里留验证产物）。
+  rmSync(COVER_DIR, { recursive: true, force: true });
+}
 const result = {
   volumeTitles: Array.isArray(aggregate?.volumes)
     ? aggregate.volumes.map((row) => row.title)
@@ -90,8 +116,12 @@ const result = {
   volumesSummary: Array.isArray(aggregate?.volumes)
     ? aggregate.volumes.map((row) => row.summary ?? null)
     : null,
-  epub: await exportBook(book.id, '?format=epub'),
-  plainEpub: await exportBook(plainBook.id, '?format=epub'),
+  volumesCoverPath: Array.isArray(aggregate?.volumes)
+    ? aggregate.volumes.map((row) => row.coverPath ?? null)
+    : null,
+  coverPath: COVER_PATH,
+  epub,
+  plainEpub,
 };
 
 process.stdout.write(`${JSON.stringify(result)}\n`);

@@ -30,12 +30,17 @@ import { escapeXmlText } from './book-docx.js';
 import { buildZip } from './zip-store.js';
 import { outlineEntryLines, bibleEntryLines } from './book-export.js';
 import { lookupVolumeSummary, buildVolumeTitlePageHtml } from './book-epub-volume.js';
+import { volumeMatchKey } from './volume-match.js';
+import { coverMediaTypeFromPath, enrichVolumeTitlePageHtml } from './book-epub-cover.js';
 
 /** EPUB 规定的 mimetype 内容与 MIME type。 */
 export const EPUB_CONTENT_TYPE = 'application/epub+zip';
 
 /** 包内路径前缀。 */
 const OEBPS = 'OEBPS';
+
+/** 卷封面图片在包内的固定目录（相对 OEBPS）。 */
+const IMAGE_DIR = 'images';
 
 /** 最小样式表。 */
 const STYLE_CSS =
@@ -81,6 +86,81 @@ function volumeOf(value) {
 function chapterSeq(value, index) {
   if (typeof value === 'number' && Number.isFinite(value)) return value;
   return index + 1;
+}
+
+/**
+ * 卷封面图片字节：Buffer 原样、base64 字符串解码；空 / 其它类型 / 空内容 → null（= 无数据，跳过该卷封面）。
+ * @param {unknown} value
+ * @returns {Buffer | null}
+ */
+function imageBytes(value) {
+  if (Buffer.isBuffer(value)) return value.length > 0 ? value : null;
+  const base64 = text(value).trim();
+  if (base64 === '') return null;
+  const buffer = Buffer.from(base64, 'base64');
+  return buffer.length > 0 ? buffer : null;
+}
+
+/**
+ * 卷封面在包内的 href 归一：反斜杠归成 `/`、去掉 `./` 与开头的 `/`，
+ * 统一落在 `images/` 下（未以 `images/` 开头时自动补前缀）；
+ * 空串 / 含 `..`（防目录穿越）→ null（= 该条目非法，跳过）。
+ * @param {unknown} value
+ * @returns {string | null}
+ */
+function coverHref(value) {
+  const raw = text(value)
+    .trim()
+    .replace(/\\/gu, '/')
+    .replace(/^(?:\.\/)+/u, '')
+    .replace(/^\/+/u, '');
+  if (raw.trim() === '' || raw.includes('..')) return null;
+  return raw.startsWith(`${IMAGE_DIR}/`) ? raw : `${IMAGE_DIR}/${raw}`;
+}
+
+/**
+ * 归一 `options.volumeCovers` 入参：只保留「卷匹配键非空 + 图片数据可用 + href 合法」的条目。
+ *
+ * 每个条目：`{ matchKey, href, data(base64 或 Buffer), mediaType? }`；
+ * - `matchKey` 走 volumeMatchKey 口径（与卷实体 `matchKey` / `match_key` 同源），空键跳过；
+ * - `data` 为空 / 缺失 / 类型不符 → 跳过（不产出 images 条目，也不插 `<img>`）；
+ * - `href` 归一后落在 `images/` 下（见 coverHref）；
+ * - 同 `matchKey`（一个卷只能有一张封面）与同 `href`（不能重复写 zip 条目）都只保留第一条；
+ * - `mediaType` 缺省时按扩展名走 coverMediaTypeFromPath。
+ *
+ * 任何非法条目都只是被跳过，本函数不抛错。
+ *
+ * @param {unknown} raw
+ * @returns {{ matchKey: string, href: string, name: string, mediaType: string, data: Buffer }[]}
+ */
+function normalizeVolumeCovers(raw) {
+  const list = Array.isArray(raw) ? raw : [];
+  /** @type {{ matchKey: string, href: string, name: string, mediaType: string, data: Buffer }[]} */
+  const covers = [];
+  const seenKeys = new Set();
+  const seenHrefs = new Set();
+  for (const item of list) {
+    if (item === null || typeof item !== 'object') continue;
+    const row = /** @type {Record<string, unknown>} */ (item);
+    const rawKey = row.matchKey !== undefined && row.matchKey !== null ? row.matchKey : row.match_key;
+    const matchKey = volumeMatchKey(rawKey);
+    if (matchKey === '' || seenKeys.has(matchKey)) continue;
+    const data = imageBytes(row.data);
+    if (data === null) continue;
+    const href = coverHref(row.href);
+    if (href === null || seenHrefs.has(href)) continue;
+    seenKeys.add(matchKey);
+    seenHrefs.add(href);
+    const declared = text(row.mediaType).trim();
+    covers.push({
+      matchKey,
+      href,
+      name: `${OEBPS}/${href}`,
+      mediaType: declared === '' ? coverMediaTypeFromPath(href) : declared,
+      data,
+    });
+  }
+  return covers;
 }
 
 /**
@@ -138,8 +218,13 @@ function xhtmlDocument(documentTitle, body, head = '') {
  *   volumes?: unknown }} [input]
  *   `volumes`：可选的 volumes 实体行数组（含 `title` 与 `matchKey` / `match_key`、`summary`），
  *   仅用于给卷扉页取卷简介；缺失或无 summary 时卷文档只输出 `<h1>卷名</h1>`。
- * @param {{ includeOutline?: boolean, includeBible?: boolean }} [options]
- *   仅在显式传 true 时输出对应附录（口径与 book-export.js 一致，默认不输出）
+ * @param {{ includeOutline?: boolean, includeBible?: boolean,
+ *   volumeCovers?: unknown }} [options]
+ *   仅在显式传 true 时输出对应附录（口径与 book-export.js 一致，默认不输出）；
+ *   `volumeCovers`：可选的卷封面数组，条目形如
+ *   `{ matchKey, href, data(base64 或 Buffer), mediaType? }`——图片写入包内 `OEBPS/images/…`，
+ *   并按 volumeMatchKey(matchKey) 对齐对应卷文档，在其卷扉页插入封面 `<img>`。
+ *   缺省 / 条目缺数据时行为与不传完全一致（不报错、不产出 images/ 条目）。
  * @returns {{ buffer: Buffer, filename: string, contentType: string,
  *   chapterCount: number, wordCount: number }}
  */
@@ -151,6 +236,13 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
   const settings = options !== null && typeof options === 'object' ? options : {};
   const includeOutline = settings.includeOutline === true;
   const includeBible = settings.includeBible === true;
+  /** 卷封面：归一后只含有效条目；无封面时为空数组（此时不产出任何额外条目）。 */
+  const volumeCovers = normalizeVolumeCovers(settings.volumeCovers);
+  /** 卷匹配键 → 封面（同键多条时取第一条）。 */
+  const coverByMatchKey = new Map();
+  for (const cover of volumeCovers) {
+    if (!coverByMatchKey.has(cover.matchKey)) coverByMatchKey.set(cover.matchKey, cover);
+  }
   const title = titleOr(source.title, '未命名');
   // 作者 / 简介：书籍信息里有就用真实值（换行与连续空白压成单空格）；
   // 缺失 / 空白时作者回落到原有默认文案 LingWen，简介整行省略。
@@ -194,7 +286,7 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
    * 按阅读顺序排列的文档列表：卷文档（卷变化时插入）+ 章节文档。
    * manifest / spine / nav 全部由它派生，保证编号与顺序一致。
    * @type {Array<{ id: string, href: string, label: string, kind: 'volume' | 'chapter',
-   *   heading?: string, content?: unknown, summary?: string | null }>}
+   *   heading?: string, content?: unknown, summary?: string | null, matchKey?: string }>}
    */
   const docs = [];
   let previousVolume = '';
@@ -207,6 +299,8 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
         href: `volume-${volumeCount}.xhtml`,
         label: item.volume,
         kind: 'volume',
+        // 卷匹配键（volume-match 口径）：卷扉页取 summary 与卷封面都按它对齐。
+        matchKey: volumeMatchKey(item.volumeRaw),
         summary: lookupVolumeSummary(item.volumeRaw, volumeRows),
       });
     }
@@ -221,7 +315,7 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
     });
   }
 
-  /** @type {{ id: string, href: string, label: string }[]} */
+  /** @type {{ id: string, href: string, label: string, mediaType?: string }[]} */
   const manifestItems = [
     { id: 'nav', href: 'nav.xhtml', label: '目录' },
     { id: 'style', href: 'style.css', label: 'style.css' },
@@ -243,6 +337,16 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
     spineItems.push({ id: 'appendix-bible', href: 'appendix-bible.xhtml', label: '附录：设定集' });
   }
 
+  // 卷封面图片进 manifest（id cover-N，media-type 取自条目）；无封面时不产生任何条目。
+  volumeCovers.forEach((cover, index) => {
+    manifestItems.push({
+      id: `cover-${index + 1}`,
+      href: cover.href,
+      label: cover.href,
+      mediaType: cover.mediaType,
+    });
+  });
+
   const manifestXml = manifestItems
     .map((item) => {
       if (item.id === 'nav') {
@@ -250,6 +354,9 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
       }
       if (item.id === 'style') {
         return `<item id="style" href="${item.href}" media-type="text/css"/>`;
+      }
+      if (item.mediaType !== undefined) {
+        return `<item id="${escapeXmlText(item.id)}" href="${escapeXmlText(item.href)}" media-type="${escapeXmlText(item.mediaType)}"/>`;
       }
       return `<item id="${item.id}" href="${item.href}" media-type="application/xhtml+xml"/>`;
     })
@@ -349,11 +456,19 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
         volumeSummary.trim() === ''
           ? `<h1>${escapeXmlText(doc.label)}</h1>`
           : buildVolumeTitlePageHtml({ volumeTitle: doc.label, volumeSummary });
+      // 该卷有封面时在扉页 <h1> 之前插 <img>；无封面（href = ''）时 enrich 原样返回，
+      // 输出与不传 volumeCovers 时逐字节一致。
+      const volumeCover = coverByMatchKey.get(doc.matchKey ?? '');
+      const volumeBodyWithCover = enrichVolumeTitlePageHtml(
+        volumeBody,
+        volumeCover === undefined ? '' : volumeCover.href,
+        doc.label,
+      );
       entries.push({
         name: `${OEBPS}/${doc.id}.xhtml`,
         data: xhtmlDocument(
           doc.label,
-          volumeBody,
+          volumeBodyWithCover,
           '<link rel="stylesheet" type="text/css" href="style.css"/>',
         ),
       });
@@ -381,6 +496,11 @@ export function buildBookEpub({ book, chapters, outlines, bible, volumes } = {},
       name: `${OEBPS}/appendix-bible.xhtml`,
       data: appendixHtml('附录：设定集', bibleLines),
     });
+  }
+
+  // 8. 卷封面图片（路径固定 OEBPS/images/…，与卷扉页 <img> 的 href 一致）。
+  for (const cover of volumeCovers) {
+    entries.push({ name: cover.name, data: cover.data });
   }
 
   const buffer = buildZip(entries);
