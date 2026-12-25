@@ -23,6 +23,10 @@
  *   - 每卷可选「状态」（未设置 / planning / writing / finalized）：选项来自 VOLUME_STATUS_OPTIONS，
  *     当前值取卷实体 status（经 normalizeVolumeStatusValue 归一）；变更即 PATCH /api/volumes/[id]
  *     传 { status }（选「未设置」传 null），成功后同步本地卷实体与草稿，失败时就地报错并把下拉恢复成已保存值。
+ *   - 每卷（有卷实体映射、且非「未分卷」占位）带上移 / 下移按钮：点击后用 volume-order.js 的
+ *     planVolumeSeqSwap 算出两笔 { id, seq } 变更（相邻两卷 seq 互换），按顺序 PATCH /api/volumes/[id]
+ *     更新 seq，成功后 refreshData 重新拉章节与卷实体；已在最前 / 最后则按钮禁用（title 给出提示），
+ *     失败或边界提示统一显示在页面顶部已有的通知区域（error / notice）。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -40,7 +44,7 @@ import {
   parseVolumeTargetInput,
   VOLUME_STATUS_OPTIONS,
 } from '../../../../lib/volume-stats.js';
-import { orderVolumeListItems } from '../../../../lib/volume-order.js';
+import { orderVolumeListItems, planVolumeSeqSwap } from '../../../../lib/volume-order.js';
 import { volumeMatchKey } from '../../../../lib/volume-match.js';
 
 type ChapterRow = {
@@ -58,6 +62,8 @@ type VolumeEntity = {
   title?: string | null;
   summary?: string | null;
   matchKey?: string | null;
+  /** 卷排序序号（volumes.seq，越大越靠后）；缺失 / null 时排在实体卷末尾。 */
+  seq?: number | null;
   /** 卷目标字数（volumes.target_word_count）；null / 缺省 = 未设置目标。 */
   target_word_count?: number | null;
   /** 卷状态（volumes.status）：'planning' / 'writing' / 'finalized'，null = 未设置。 */
@@ -80,6 +86,24 @@ function buildTargetDrafts(volumes: VolumeEntity[]): Record<number, string> {
     drafts[row.id] = typeof row.target_word_count === 'number' ? String(row.target_word_count) : '';
   }
   return drafts;
+}
+
+/**
+ * 可移动卷实体（有匹配键、非「未分卷」）按 seq 升序（seq 相同按 id）排列的 id 列表。
+ * 口径与 volume-order.js 的 planVolumeSeqSwap 一致，用于判断「上移 / 下移」是否已到顶 / 底（按钮禁用 + 提示）。
+ */
+function buildMovableVolumeIds(volumes: VolumeEntity[]): number[] {
+  const rows: Array<{ id: number; seq: number }> = [];
+  for (const row of volumes) {
+    if (typeof row.id !== 'number' || !Number.isFinite(row.id)) continue;
+    const rawKey = typeof row.matchKey === 'string' ? row.matchKey : row.title;
+    if (volumeMatchKey(rawKey) === '') continue;
+    const seq =
+      typeof row.seq === 'number' && Number.isFinite(row.seq) ? row.seq : Number.POSITIVE_INFINITY;
+    rows.push({ id: row.id, seq });
+  }
+  rows.sort((a, b) => (a.seq === b.seq ? a.id - b.id : a.seq - b.seq));
+  return rows.map((row) => row.id);
 }
 
 /** 从错误响应里取 message / error 文案，取不到时用兜底文案。 */
@@ -136,6 +160,9 @@ export default function VolumeManagerPage() {
     }
     return map;
   }, [volumeEntities]);
+
+  // 可移动卷实体 id 顺序：判断某卷是否已在最前 / 最后（与 planVolumeSeqSwap 的实体排序同口径）。
+  const movableVolumeIds = useMemo(() => buildMovableVolumeIds(volumeEntities), [volumeEntities]);
 
   const loadChapters = useCallback(async (): Promise<ChapterRow[]> => {
     const res = await fetch(`/api/books/${bookId}/chapters`);
@@ -407,6 +434,41 @@ export default function VolumeManagerPage() {
     }
   };
 
+  // 卷上移 / 下移：planVolumeSeqSwap 算出两笔 { id, seq }（相邻两卷 seq 互换），按顺序 PATCH /api/volumes/[id]，
+  // 成功后用 refreshData 重新拉章节与卷实体（统计与排序跟着更新）。
+  // 已在最前 / 最后 / 未分卷 / 找不到卷时不静默失败：把 plan 返回的 error 文案显示在顶部通知区域。
+  const moveVolume = async (volumeId: number, direction: 'up' | 'down') => {
+    if (busy) return;
+    const plan = planVolumeSeqSwap(volumeEntities, volumeId, direction);
+    if (!Array.isArray(plan)) {
+      setError(null);
+      setNotice(plan.error);
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      for (const step of plan) {
+        const res = await fetch(`/api/volumes/${step.id}`, {
+          method: 'PATCH',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ seq: step.seq }),
+        });
+        const payload: unknown = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(readError(payload, `调整卷顺序失败（${res.status}）`));
+      }
+      await refreshData();
+      setNotice(direction === 'up' ? '卷已上移' : '卷已下移');
+    } catch (err) {
+      // 失败（含第一笔已落库、第二笔失败）时文案进顶部通知区域，并回读服务端最新顺序，避免本地状态与库不一致。
+      setError(toMessage(err));
+      await refreshData().catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="workspace volume-manager-panel">
       <div className="toolbar">
@@ -438,6 +500,10 @@ export default function VolumeManagerPage() {
             const entity =
               item.volume === '' ? undefined : entityByMatchKey.get(volumeMatchKey(item.volume));
             const volumeId = entity?.id;
+            // 上移 / 下移是否可点：看该卷在可移动卷实体顺序里的位置（已在最前 / 最后则禁用）。
+            const moveIndex = volumeId === undefined ? -1 : movableVolumeIds.indexOf(volumeId);
+            const canMoveUp = moveIndex > 0;
+            const canMoveDown = moveIndex >= 0 && moveIndex < movableVolumeIds.length - 1;
             // 目标字数进度：无目标只显示当前字数（不显示目标与进度条），有目标显示「当前 / 目标」+ 进度条。
             const targetProgress = computeVolumeTargetProgress(
               item.wordCount,
@@ -458,6 +524,35 @@ export default function VolumeManagerPage() {
                 </span>
                 {item.volume === '' ? null : (
                   <span className="volume-manager-actions">
+                    {/* 上移 / 下移：按卷实体 seq 与相邻卷互换（planVolumeSeqSwap）；已在最前 / 最后则禁用并给出提示。 */}
+                    {volumeId === undefined ? null : (
+                      <>
+                        <button
+                          type="button"
+                          className="btn btn-ghost volume-manager-move-up"
+                          aria-label={`上移 ${item.volume}`}
+                          title={canMoveUp ? '上移' : '已在最前，无法上移'}
+                          disabled={busy || !canMoveUp}
+                          onClick={() => {
+                            void moveVolume(volumeId, 'up');
+                          }}
+                        >
+                          上移
+                        </button>
+                        <button
+                          type="button"
+                          className="btn btn-ghost volume-manager-move-down"
+                          aria-label={`下移 ${item.volume}`}
+                          title={canMoveDown ? '下移' : '已在最后，无法下移'}
+                          disabled={busy || !canMoveDown}
+                          onClick={() => {
+                            void moveVolume(volumeId, 'down');
+                          }}
+                        >
+                          下移
+                        </button>
+                      </>
+                    )}
                     <button
                       type="button"
                       className="btn btn-ghost"
