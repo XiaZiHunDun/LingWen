@@ -208,9 +208,13 @@ export function getBook(id) {
  * wordCount 用 countWords 累加正文，与统计页 / 单章导出同口径。
  *
  * @param {number} bookId
+ * `volumes` 与 `GET /api/books/[id]/volumes` 同源（listVolumes → 同步后的卷实体行，
+ * 含 title / matchKey / summary），供 EPUB 卷扉页取卷简介。
+ *
  * @returns {{ book: Record<string, unknown>, chapters: Array<Record<string, unknown>>,
  *   chapterCount: number, wordCount: number,
- *   outlines: Array<Record<string, unknown>>, bible: Array<Record<string, unknown>> } | undefined}
+ *   outlines: Array<Record<string, unknown>>, bible: Array<Record<string, unknown>>,
+ *   volumes: Array<Record<string, unknown>> } | undefined}
  *   查不到书时返回 undefined
  */
 export function getBookExport(bookId) {
@@ -228,6 +232,7 @@ export function getBookExport(bookId) {
     wordCount,
     outlines: listOutlines(bookId),
     bible: listBible(bookId),
+    volumes: listVolumes(bookId),
   };
 }
 

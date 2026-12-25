@@ -25,8 +25,10 @@ function jsonError(message: string, status: number): Response {
 /**
  * GET /api/books/[id]/export?format=md|txt —— 导出整本书。
  *
- * 数据聚合交给 repo.getBookExport（book + 按 seq ASC, id ASC 的章节 + 章数 + 总字数），
- * 文本拼装交给 book-export.buildBookExport，路由层只做参数校验与响应封装。
+ * 数据聚合交给 repo.getBookExport（book + 按 seq ASC, id ASC 的章节 + 章数 + 总字数
+ * + 大纲 / 设定集 / 卷实体），文本拼装交给 book-export.buildBookExport，
+ * EPUB 由 book-epub.buildBookEpub 拼装（卷实体 summary 用于卷扉页），
+ * 路由层只做参数校验与响应封装。
  */
 export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
   initDb();
@@ -68,6 +70,7 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
       chapters: aggregate.chapters,
       outlines: aggregate.outlines,
       bible: aggregate.bible,
+      volumes: aggregate.volumes,
     };
 
     if (format === 'epub') {
