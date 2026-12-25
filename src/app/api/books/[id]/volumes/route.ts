@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
-import { getBook, renameVolume } from '@/lib/repo.js';
+import { getBook, listVolumes, renameVolume } from '@/lib/repo.js';
 import { volumeMatchKey } from '@/lib/volume-match.js';
 
 /**
@@ -22,6 +22,27 @@ function parseId(raw: string): number | null {
   const value = Number(raw);
   if (!Number.isFinite(value) || !Number.isInteger(value)) return null;
   return value;
+}
+
+export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+  try {
+    initDb();
+    const { id } = await params;
+    const bookId = parseId(id);
+    if (bookId === null) {
+      return NextResponse.json({ error: 'id 非法：必须是数字' }, { status: 400 });
+    }
+    if (getBook(bookId) === undefined) {
+      return NextResponse.json({ error: '书籍不存在' }, { status: 404 });
+    }
+    const volumes = listVolumes(bookId);
+    return NextResponse.json({ volumes });
+  } catch (err) {
+    return NextResponse.json(
+      { error: err instanceof Error ? err.message : String(err) },
+      { status: 500 },
+    );
+  }
 }
 
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {

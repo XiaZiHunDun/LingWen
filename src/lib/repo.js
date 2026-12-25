@@ -18,6 +18,7 @@
 import { randomUUID } from 'node:crypto';
 import { getDb } from './db.js';
 import { isSameVolumeName, toVolumeValue, volumeMatchKey } from './volume-match.js';
+import { listVolumeEntities, syncVolumeEntitiesForBook } from './volume-entity.js';
 import { countWords } from './wordcount.js';
 
 /**
@@ -36,6 +37,7 @@ const COLUMN_TO_FIELD = {
   time_label: 'timeLabel',
   sort_order: 'sortOrder',
   word_count: 'wordCount',
+  volume_id: 'volumeId',
   elapsed_ms: 'elapsedMs',
   created_at: 'createdAt',
   updated_at: 'updatedAt',
@@ -1053,8 +1055,10 @@ export function createChapter({
           created_at, updated_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'), datetime('now'))`,
     )
-    .run(bookId, outlineId, seq, title, content, summary, status, volume, words);
-  return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(info.lastInsertRowid));
+    .run(bookId, outlineId, seq, title, content, summary, status, toVolumeValue(volume), words);
+  const row = mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(info.lastInsertRowid));
+  syncVolumeEntitiesForBook(bookId);
+  return row;
 }
 
 /**
@@ -1104,6 +1108,7 @@ export function createBookWithChapters({
   });
 
   const result = run();
+  syncVolumeEntitiesForBook(Number(result.book.id));
   const sorted = [...result.chapters].sort(
     (a, b) => Number(a.seq ?? 0) - Number(b.seq ?? 0) || Number(a.id ?? 0) - Number(b.id ?? 0),
   );
@@ -1160,7 +1165,12 @@ export function updateChapter(id, patch) {
   // 乐观锁版本号：每次写入 +1（含只改 seq / volume 等元数据的写入）。
   assignments.push('version = COALESCE(version, 0) + 1');
   db.prepare(`UPDATE chapters SET ${assignments.join(', ')} WHERE id = ?`).run(...values, id);
-  return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
+  const row = mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
+  if (columns.includes('volume') && row !== undefined && typeof row.bookId === 'number') {
+    syncVolumeEntitiesForBook(row.bookId);
+    return mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
+  }
+  return row;
 }
 
 /**
@@ -1197,7 +1207,20 @@ export function updateChapterIfVersion(id, patch, expectedVersion) {
   const row = mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
   if (row === undefined) return { ok: false, reason: 'not_found' };
   if (result.changes === 0) return { ok: false, reason: 'conflict', chapter: row };
+  if (columns.includes('volume') && typeof row.bookId === 'number') {
+    syncVolumeEntitiesForBook(row.bookId);
+    const fresh = mapRow(db.prepare('SELECT * FROM chapters WHERE id = ?').get(id));
+    return { ok: true, chapter: fresh ?? row };
+  }
   return { ok: true, chapter: row };
+}
+
+/**
+ * 列出本书的卷实体（与 chapters.volume 双写同步后返回）。
+ * @param {number} bookId
+ */
+export function listVolumes(bookId) {
+  return listVolumeEntities(bookId);
 }
 
 /**
@@ -1234,7 +1257,9 @@ export function renameVolume(bookId, from, to) {
     }
     return changes;
   });
-  return updateAll(ids);
+  const changes = updateAll(ids);
+  if (changes > 0) syncVolumeEntitiesForBook(bookId);
+  return changes;
 }
 
 /**
@@ -1259,6 +1284,7 @@ export function setChaptersVolume(bookId, chapterIds, volume) {
   for (const chapterId of chapterIds) {
     if (updateOne(chapterId)) updated += 1;
   }
+  if (updated > 0) syncVolumeEntitiesForBook(bookId);
   return updated;
 }
 

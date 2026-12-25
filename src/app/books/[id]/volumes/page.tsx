@@ -4,8 +4,8 @@
  * 卷管理面板：把一本书的所有卷列成「卷名 · N 章 · M 字」。
  *
  * 口径：
- *   - 卷数据不新增数据库表：卷名就是章节的 volume 字段，卷列表 / 章节数 / 总字数
- *     全部由 volume-stats.js 的纯函数（groupChaptersByVolume / buildVolumeList）从章节算出；
+ *   - 卷展示统计仍由 volume-stats.js 从章节算出；另有 volumes 实体表（summary / seq / volume_id）
+ *     供 API GET /api/books/[id]/volumes 与后续卷级摘要等能力；
  *   - 每卷一行：formatVolumeLine 输出「卷名 · N 章 · M 字」，
  *     空卷（还没有任何章节的卷 / 没有未分卷章节时的「未分卷」占位）输出「0 章 · 0 字」；
  *   - 每卷同一行附带「定稿 X/Y 章」（formatFinalProgress：X = status === 'final' 的定稿章数，
@@ -26,6 +26,7 @@ import {
   formatFinalRate,
   formatVolumeLine,
 } from '../../../../lib/volume-stats.js';
+import { volumeMatchKey } from '../../../../lib/volume-match.js';
 
 type ChapterRow = {
   id: number;
@@ -35,6 +36,13 @@ type ChapterRow = {
   wordCount?: number | null;
   /** 章节状态：'final' 才算定稿（统计「定稿 X/Y 章」用）。 */
   status?: string | null;
+};
+
+type VolumeEntity = {
+  id: number;
+  title?: string | null;
+  summary?: string | null;
+  matchKey?: string | null;
 };
 
 /** 从错误响应里取 message / error 文案，取不到时用兜底文案。 */
@@ -58,6 +66,8 @@ export default function VolumeManagerPage() {
 
   const [bookTitle, setBookTitle] = useState('');
   const [chapters, setChapters] = useState<ChapterRow[]>([]);
+  const [volumeEntities, setVolumeEntities] = useState<VolumeEntity[]>([]);
+  const [summaryDrafts, setSummaryDrafts] = useState<Record<number, string>>({});
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -68,6 +78,18 @@ export default function VolumeManagerPage() {
   // 全书汇总行：总卷数 / 总章数 / 总字数 / 定稿章数 + 定稿占比（空书为 0 卷 · 0 章 · 0 字 · 0%）。
   const bookSummary = useMemo(() => buildBookVolumeSummary(volumeList), [volumeList]);
 
+  const entityByMatchKey = useMemo(() => {
+    const map = new Map<string, VolumeEntity>();
+    for (const row of volumeEntities) {
+      const key =
+        typeof row.matchKey === 'string' && row.matchKey !== ''
+          ? row.matchKey
+          : volumeMatchKey(row.title);
+      if (key !== '') map.set(key, row);
+    }
+    return map;
+  }, [volumeEntities]);
+
   const loadChapters = useCallback(async (): Promise<ChapterRow[]> => {
     const res = await fetch(`/api/books/${bookId}/chapters`);
     const data: unknown = await res.json().catch(() => null);
@@ -76,15 +98,35 @@ export default function VolumeManagerPage() {
     return Array.isArray(list) ? (list as ChapterRow[]) : [];
   }, [bookId]);
 
+  const loadVolumeEntities = useCallback(async (): Promise<VolumeEntity[]> => {
+    const res = await fetch(`/api/books/${bookId}/volumes`);
+    const data: unknown = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(readError(data, `加载卷实体失败（${res.status}）`));
+    const list = (data as { volumes?: unknown } | null)?.volumes;
+    return Array.isArray(list) ? (list as VolumeEntity[]) : [];
+  }, [bookId]);
+
+  const refreshData = useCallback(async () => {
+    const [list, volumes] = await Promise.all([loadChapters(), loadVolumeEntities()]);
+    setChapters(list);
+    setVolumeEntities(volumes);
+    const drafts: Record<number, string> = {};
+    for (const row of volumes) {
+      drafts[row.id] = typeof row.summary === 'string' ? row.summary : '';
+    }
+    setSummaryDrafts(drafts);
+  }, [loadChapters, loadVolumeEntities]);
+
   useEffect(() => {
     let cancelled = false;
     const load = async () => {
       setLoading(true);
       setError(null);
       try {
-        const [bookRes, list] = await Promise.all([
+        const [bookRes, list, volumes] = await Promise.all([
           fetch(`/api/books/${bookId}`).catch(() => null),
           loadChapters(),
+          loadVolumeEntities(),
         ]);
         let title = '';
         if (bookRes !== null && bookRes.ok) {
@@ -95,6 +137,12 @@ export default function VolumeManagerPage() {
         if (cancelled) return;
         setBookTitle(title);
         setChapters(list);
+        setVolumeEntities(volumes);
+        const drafts: Record<number, string> = {};
+        for (const row of volumes) {
+          drafts[row.id] = typeof row.summary === 'string' ? row.summary : '';
+        }
+        setSummaryDrafts(drafts);
       } catch (err) {
         if (!cancelled) setError(toMessage(err));
       } finally {
@@ -105,7 +153,7 @@ export default function VolumeManagerPage() {
     return () => {
       cancelled = true;
     };
-  }, [bookId, loadChapters]);
+  }, [bookId, loadChapters, loadVolumeEntities]);
 
   // 整书卷重命名 / 清除卷：PATCH /api/books/[id]/volumes（to 传 null 表示清除该卷）。
   const applyRenameVolume = async (from: string, to: string | null) => {
@@ -124,7 +172,7 @@ export default function VolumeManagerPage() {
       if (!res.ok) throw new Error(readError(payload, `操作失败（${res.status}）`));
       const updatedRaw = (payload as { updated?: unknown } | null)?.updated;
       const updated = typeof updatedRaw === 'number' ? updatedRaw : 0;
-      setChapters(await loadChapters());
+      await refreshData();
       setNotice(
         to === null ? `已清除卷「${source}」（${updated} 章）` : `卷已重命名为「${to}」（${updated} 章）`,
       );
@@ -151,6 +199,29 @@ export default function VolumeManagerPage() {
   const clearVolume = async (volume: string) => {
     if (!window.confirm(`确定清除卷「${volume}」吗？该卷下的章节会变为未分卷。`)) return;
     await applyRenameVolume(volume, null);
+  };
+
+  const saveVolumeSummary = async (volumeId: number) => {
+    if (busy) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const summary = summaryDrafts[volumeId] ?? '';
+      const res = await fetch(`/api/volumes/${volumeId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ summary: summary.trim() === '' ? null : summary }),
+      });
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(readError(payload, `保存卷简介失败（${res.status}）`));
+      await refreshData();
+      setNotice('卷简介已保存');
+    } catch (err) {
+      setError(toMessage(err));
+    } finally {
+      setBusy(false);
+    }
   };
 
   return (
@@ -180,7 +251,11 @@ export default function VolumeManagerPage() {
         <p className="muted">加载中…</p>
       ) : (
         <ul className="volume-manager-list">
-          {volumeList.map((item) => (
+          {volumeList.map((item) => {
+            const entity =
+              item.volume === '' ? undefined : entityByMatchKey.get(volumeMatchKey(item.volume));
+            const volumeId = entity?.id;
+            return (
             <li
               key={item.volume === '' ? '__ungrouped__' : `volume-${item.volume}`}
               className="volume-manager-item"
@@ -223,8 +298,38 @@ export default function VolumeManagerPage() {
               ) : (
                 <p className="muted">{item.chapters.map((row) => row.title ?? `#${row.id}`).join('、')}</p>
               )}
+              {volumeId === undefined ? null : (
+                <div className="volume-manager-summary-edit">
+                  <label className="volume-manager-summary-label" htmlFor={`vol-summary-${volumeId}`}>
+                    卷简介
+                  </label>
+                  <textarea
+                    id={`vol-summary-${volumeId}`}
+                    className="volume-manager-summary-input"
+                    rows={3}
+                    disabled={busy}
+                    value={summaryDrafts[volumeId] ?? ''}
+                    placeholder="本卷剧情目标、人物弧光、回收的伏笔…"
+                    onChange={(event) => {
+                      const value = event.target.value;
+                      setSummaryDrafts((prev) => ({ ...prev, [volumeId]: value }));
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    disabled={busy}
+                    onClick={() => {
+                      void saveVolumeSummary(volumeId);
+                    }}
+                  >
+                    保存简介
+                  </button>
+                </div>
+              )}
             </li>
-          ))}
+            );
+          })}
         </ul>
       )}
     </div>

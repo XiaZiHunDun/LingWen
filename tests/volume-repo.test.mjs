@@ -6,7 +6,14 @@ import test from 'node:test';
 import BetterSqlite3 from 'better-sqlite3';
 
 import { closeDb, initDb } from '../src/lib/db.js';
-import { createBook, createChapter, getChapter, updateChapter } from '../src/lib/repo.js';
+import {
+  createBook,
+  createChapter,
+  getChapter,
+  listVolumes,
+  renameVolume,
+  updateChapter,
+} from '../src/lib/repo.js';
 
 test('createChapter / updateChapter 读写 volume', (t) => {
   closeDb();
@@ -54,4 +61,27 @@ test('老库升级会补上 chapters.volume 列', (t) => {
     .all()
     .map((row) => row.name);
   assert.ok(columns.includes('volume'), `chapters 应补出 volume 列，实际：${columns.join(', ')}`);
+  assert.ok(
+    columns.includes('volume_id'),
+    `chapters 应补出 volume_id 列，实际：${columns.join(', ')}`,
+  );
+});
+
+test('listVolumes 与章节 volume 同步出卷实体与 volumeId', (t) => {
+  closeDb();
+  initDb(':memory:');
+  t.after(() => closeDb());
+  const book = createBook({ title: '实体卷' });
+  const bookId = Number(book.id);
+  const c1 = createChapter({ bookId, seq: 1, title: 'A', volume: '卷一' });
+  createChapter({ bookId, seq: 2, title: 'B', volume: '卷二' });
+  const volumes = listVolumes(bookId);
+  assert.equal(volumes.length, 2);
+  assert.equal(volumes[0].title, '卷一');
+  assert.equal(volumes[1].title, '卷二');
+  const refreshed = getChapter(Number(c1.id));
+  assert.equal(refreshed.volumeId, volumes[0].id);
+  renameVolume(bookId, '卷一', '卷一·改');
+  const afterRename = listVolumes(bookId);
+  assert.equal(afterRename[0].title, '卷一·改');
 });

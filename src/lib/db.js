@@ -19,6 +19,7 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import BetterSqlite3 from 'better-sqlite3';
 import { ensureSearchFtsSchema } from './search-fts-index.js';
+import { backfillVolumeEntitiesIfNeeded } from './volume-entity-db.js';
 
 /** 默认数据库文件路径，可用环境变量 LINGWEN_DB_PATH 覆盖。 */
 const DEFAULT_DB_PATH = 'data/lingwen.db';
@@ -33,7 +34,8 @@ const MEMORY = ':memory:';
  *   characters        —— 人物卡（aliases 为逗号分隔文本，status 为 active / archived）
  *   character_relations —— 人物关系（from/to 两端均引用 characters，随书/随人物级联清理）
  *   outlines          —— 大纲
- *   chapters          —— 章节（含字数、摘要、状态与所属卷 volume）
+ *   volumes           —— 分卷实体（title/summary/seq；chapters.volume 文本与之双写兼容）
+ *   chapters          —— 章节（含字数、摘要、状态、volume 文本与 volume_id）
  *   llm_logs          —— 大模型调用日志
  *   chapter_revisions —— 章节版本快照（正文历史）
  *   timeline_events   —— 时间线事件（随书级联清理；chapter_id 随章节删除置 NULL）
@@ -99,6 +101,19 @@ CREATE TABLE IF NOT EXISTS outlines (
   status    TEXT
 );
 CREATE INDEX IF NOT EXISTS idx_outlines_book ON outlines (book_id);
+
+CREATE TABLE IF NOT EXISTS volumes (
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
+  book_id     INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+  seq         INTEGER DEFAULT 0,
+  title       TEXT NOT NULL,
+  summary     TEXT,
+  match_key   TEXT NOT NULL,
+  created_at  TEXT,
+  updated_at  TEXT
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_volumes_book_match ON volumes (book_id, match_key);
+CREATE INDEX IF NOT EXISTS idx_volumes_book_seq ON volumes (book_id, seq);
 
 CREATE TABLE IF NOT EXISTS chapters (
   id          INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -247,8 +262,10 @@ function migrate(db) {
   ensureColumn(db, 'bible', 'aliases', 'TEXT');
   // chapters.volume：自由文本卷名（如「第一卷 风起」），老库在此自动补列。
   ensureColumn(db, 'chapters', 'volume', 'TEXT');
+  ensureColumn(db, 'chapters', 'volume_id', 'INTEGER REFERENCES volumes(id) ON DELETE SET NULL');
   // chapters.version：乐观锁版本号，老库补列后既有行默认 1。
   ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  backfillVolumeEntitiesIfNeeded(db);
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');
   ensureColumn(db, 'books', 'rollup_summary', 'TEXT');
