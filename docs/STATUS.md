@@ -23,6 +23,7 @@
 - 章节：新建、删除、上移/下移、批量删除、按大纲建章、批量建章、草稿/定稿状态、只看未定稿、按标题/卷名快速筛选。
 - 章节目录筛选：工作台左侧章节目录上方新增关键词输入框（「搜索章节标题 / 卷名」）、「显示 X / Y 章」计数与「清除筛选」按钮，并与既有「只看未定稿」按钮组合生效；筛选逻辑为纯函数 `filterChapters(chapters, { query, onlyDraft })`（`src/lib/chapter-filter.js` + 同名 `.d.ts`，无 IO / 无 React 依赖）：`query` trim 后为空/未传/类型异常则不过滤关键词，否则对章节 `title` 与卷名 `volume` 做大小写不敏感包含匹配（命中任一字段即保留，不匹配 status 等其它字段）；`onlyDraft` 严格为 `true` 时仅保留 `status !== 'final'` 的章节（status 缺省 / null 视为未定稿）；两条件叠加（AND）、保持原顺序、返回原对象引用；空/非法入参安全（`chapters` 非数组返回 `[]`，`options` 缺省/类型异常按不过滤处理，列表中的非对象元素跳过）。筛选无命中时区分两种文案：目录本就为空显示「还没有章节」，有筛选条件但无命中显示「无匹配章节：没有找到标题 / 卷名含「关键词」的章节（共 N 章）」（叠加「只看未定稿」时为「…且未定稿的章节」或「所有章节均已定稿」）。筛选为纯展示层过滤，不改数据，也不影响新建 / 上移下移 / 批量选择 / 批量删除 / 批量设卷 / 切换当前章（当前章仍从完整章节列表取）/ 卷分组展示等既有交互。
 - 卷/分册（最小版）：章节可设置自由文本卷名；目录按卷分组；新建章节继承当前卷；支持批量设卷、整卷改名/合并/清除。卷名匹配统一走 `volume-match.js` 规范化（`volumeMatchKey` / `toVolumeValue` / `isSameVolumeName`）：只剥首尾不可见空白（半角空白 / `\t` `\n` / 全角空格 U+3000 / U+00A0 / U+200B / U+FEFF 等），不改大小写、不压缩中间空白；因此库里带首尾空格的历史卷名（如 `' 第一卷 '`）也能被整卷改名 / 合并 / 清除一并命中，且新卷名 trim 后才落库（`PATCH /api/books/[id]/volumes` 的 `from` / `to` 同样先 trim）；空 / 纯空白旧卷名仍按原校验 400 拒绝。
+- 卷目标字数（仅后端）：`volumes` 表新增可空整数列 `target_word_count`（≥ 0，NULL = 未设置目标），新库建表自带、老库由 `migrate()` 里的 `ensureColumn` 幂等补列（只探测 `PRAGMA table_info` + `ALTER TABLE ADD COLUMN`，不 DROP / 重建表，既有卷行一条不丢、重复打开无副作用，既有行补出后为 NULL）。`updateVolumeEntity` 新增 `targetWordCount` 字段，校验统一走 `normalizeTargetWordCount`（`src/lib/volume-entity.js`）：非负安全整数与纯整数字符串（如 `'90000'`）与 `0` 均合法落库，`null` 清空为 NULL，负数 / 小数 / NaN / Infinity / 空串 / 非数字字符串 / 布尔 / 对象 / 数组一律抛 `VolumeValidationError` 且不落库；写 summary / title / seq 不影响已设的目标字数。`PATCH /api/volumes/[id]` 可改该字段，非法值回 400（文案「targetWordCount 必须是非负整数或 null」）且同一请求里的其它字段（如 summary）也不落库；`GET /api/books/[id]/volumes` 返回的卷实体带 `target_word_count`（未设置时为 null）。测试：`tests/volume-repo.test.mjs`（补列迁移、读写、非法值校验）与 `tests/volume-target-api.test.mjs`（路由级合法 / 非法值）。本轮未做卷管理页 UI：页面上还不能编辑卷目标字数，也还没展示目标字数进度。
 - 卷管理页 `/books/[id]/volumes`：把一本书的卷列成「卷名 · N 章 · M 字」（空卷 / 无未分卷章节时输出「0 章 · 0 字」占位），每卷可直接改名或清除卷（复用 `PATCH /api/books/[id]/volumes`，成功后就地刷新统计）；每卷同一行还展示定稿进度「定稿 X/Y 章」（`formatFinalProgress`：X = 该卷 `status === 'final'` 的定稿章数 `finalCount`，Y = 该卷总章数，空卷为「定稿 0/0 章」）与该卷定稿占比（`formatFinalRate`：`Math.round(定稿章数 / 总章数 * 100)%`，四舍五入取整如 2/3 → 「67%」、3/4 → 「75%」，空卷 / 0/0 为「0%」）；页面顶部有全书汇总行「共 N 卷 · M 章 · K 字 · 定稿 X/Y 章 · 定稿占比 P%」（`buildBookVolumeSummary(volumeList)` 汇出总卷数 / 总章数 / 总字数 / 定稿章数 / 定稿占比，空书为 0 卷 · 0 章 · 0 字 · 定稿 0/0 章 · 0%，空卷占位不计入总卷数）；卷列表与统计由 `volume-stats.js` 纯函数 `buildVolumeList` / `formatVolumeLine` / `formatFinalProgress` / `formatFinalRate` / `buildBookVolumeSummary` 从章节汇总，不新增表。入口：书架卡片「卷管理」按钮 + `/books/[id]` 布局层导航（`books/[id]/layout.tsx`：返回书库 / 卷管理）。
 - 版本历史：每章正文快照（手动/生成/恢复/恢复前），最多保留 20 条；可只读预览、为快照添加/修改/清空备注（≤50 字，PATCH `/api/chapters/[id]/revisions/[revisionId]`）、与当前正文或任意另一条历史版本并排 diff（A/B 对比，左右栏按行对齐，超出 2000 行仅对比前 2000 行并提示）、二次确认恢复、删除单条快照（版本历史列表每条旁有「删除」按钮，调用 DELETE `/api/chapters/[id]/revisions/[revisionId]`，成功后就地刷新列表并收起已删除快照的预览/对比；每章至少保留 1 条快照，只剩 1 条时后端拒绝并提示）、导出单条快照为 Markdown（版本预览区「导出该版本」按钮，将快照全文下载为 `<章节标题>-<版本时间>.md`；后端接口 GET `/api/chapters/[id]/revisions/[revisionId]/export` 返回 `text/markdown; charset=utf-8` 的快照正文）。
 - 版本历史筛选：历史版本面板列表上方新增「来源」下拉（全部来源 / 手动保存 / AI 生成 / 版本恢复 / 恢复前备份）与「备注关键词」输入框，并显示「显示 X / Y 条」计数与「清除筛选」按钮；筛选逻辑为纯函数 `filterRevisions(revisions, { query, source })`（`src/lib/revision-filter.js` + 同名 `.d.ts`，无 IO / 无 React 依赖）：`query` trim 后为空/未传则不过滤 note，否则对 `note` 做大小写不敏感包含匹配；`source` 为空、未传或 `'all'`（大小写不敏感）时不过滤来源，其它情况按精确来源匹配（`ALL_REVISION_SOURCES = 'all'`）；两条件叠加、保持原顺序、返回原对象引用；空/非法入参安全（`revisions` 非数组返回 `[]`，`options` 缺省/类型异常按不过滤处理）。筛选为空时区分两种文案：列表本就为空显示「暂无历史版本」，筛选无命中显示「无匹配快照：没有符合当前筛选条件的历史版本（共 N 条）」。筛选为纯展示层过滤，不改数据，也不影响预览 / 对比（A/B 右栏选项仍取全量列表）/ 恢复 / 删除 / 导出等既有交互。
@@ -126,7 +127,7 @@
 
 仍缺：
 
-- 卷实体仅有 title/summary/seq：尚无卷目标字数、卷状态、改名历史；卷管理页可编辑并保存卷简介。
+- 卷实体现有 title/summary/seq/target_word_count：仍无卷状态、改名历史；卷目标字数只有后端（`volumes.target_word_count` 列 + `PATCH /api/volumes/[id]` 的 `targetWordCount` + `GET /api/books/[id]/volumes` 返回该字段），卷管理页还不能编辑目标字数也还没展示进度；卷管理页可编辑并保存卷简介。
 - 没有卷级排序/拖拽：卷顺序完全由章节 seq 间接决定，无法「把第二卷整体前移」或空卷占位。
 - 没有卷级深度统计：卷管理页只有章节数 / 总字数 / 定稿章数与定稿占比（含全书汇总行），仍看不到卷目标字数进度、写作日历按卷分布、卷级字数趋势。
 - 没有跨卷批量移动章节的专用交互（只能先勾选再批量设卷，且无法保持章序）。
@@ -175,7 +176,7 @@
 
 ### P2 · 体验与一致性
 
-5. **卷仍是自由文本**：无独立卷表，无法调整卷顺序、批量重排章节（保持章序）、保存卷简介/卷目标字数；卷统计目前只有章节数 / 总字数 / 定稿章数 / 定稿占比；卷改名匹配已兼容旧卷名首尾空白（`volume-match.js` 规范化后比较，历史脏卷名可一并改名 / 合并 / 清除），但仍不做大小写 / 中间空白 / 别名归并。
+5. **卷仍是自由文本**：无独立卷表，无法调整卷顺序、批量重排章节（保持章序）；卷简介已可保存、卷目标字数也已有后端列与接口（`volumes.target_word_count` / `PATCH /api/volumes/[id]` 的 `targetWordCount`），但卷管理页尚未接入编辑与进度展示；卷统计目前只有章节数 / 总字数 / 定稿章数 / 定稿占比；卷改名匹配已兼容旧卷名首尾空白（`volume-match.js` 规范化后比较，历史脏卷名可一并改名 / 合并 / 清除），但仍不做大小写 / 中间空白 / 别名归并。
 6. **搜索仍是最小版**：已用 FTS5 + bm25 相关度（见上），但仍是前缀词条匹配、无中文分词优化 / 同义词 / 拼音；超长正文下仍可能漏检或排序不理想。
 7. **EPUB 仅最小可用**：无封面 / 卷封面 / 卷扉页；已支持卷级嵌套目录（卷为一级、章嵌套其下，未分卷章节平级，无卷时保持平铺）；ZIP 条目按规范区分（mimetype 为 stored，其余条目 deflate 压缩）；元数据仅限语言 zh-CN + 书籍 author（缺省回落 LingWen）/ summary（有则写入 dc:description），不支持自定义 ISBN / 简介页。
 8. **编辑器以 textarea 为主**：已支持 Markdown 预览（编辑 / 预览 / 分栏，见上）；仍无富文本、拼写检查、段落拖拽；10 万字以上单章的输入/滚动性能未做压测。

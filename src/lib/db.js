@@ -34,7 +34,7 @@ const MEMORY = ':memory:';
  *   characters        —— 人物卡（aliases 为逗号分隔文本，status 为 active / archived）
  *   character_relations —— 人物关系（from/to 两端均引用 characters，随书/随人物级联清理）
  *   outlines          —— 大纲
- *   volumes           —— 分卷实体（title/summary/seq；chapters.volume 文本与之双写兼容）
+ *   volumes           —— 分卷实体（title/summary/seq/target_word_count；chapters.volume 文本与之双写兼容）
  *   chapters          —— 章节（含字数、摘要、状态、volume 文本与 volume_id）
  *   llm_logs          —— 大模型调用日志
  *   chapter_revisions —— 章节版本快照（正文历史）
@@ -109,6 +109,8 @@ CREATE TABLE IF NOT EXISTS volumes (
   seq         INTEGER DEFAULT 0,
   title       TEXT NOT NULL,
   summary     TEXT,
+  -- 卷目标字数：可空整数（>= 0），NULL 表示未设置目标。
+  target_word_count INTEGER,
   match_key   TEXT NOT NULL,
   created_at  TEXT,
   updated_at  TEXT
@@ -267,6 +269,9 @@ function migrate(db) {
   ensureColumn(db, 'bible', 'foreshadow_resolved', 'INTEGER NOT NULL DEFAULT 0');
   // chapters.version：乐观锁版本号，老库补列后既有行默认 1。
   ensureColumn(db, 'chapters', 'version', 'INTEGER NOT NULL DEFAULT 1');
+  // volumes.target_word_count：卷目标字数（可空整数 >= 0），老库在此自动补列，
+  // 既有卷行补出后为 NULL（= 未设置目标），既有数据一条都不丢。
+  ensureColumn(db, 'volumes', 'target_word_count', 'INTEGER');
   backfillVolumeEntitiesIfNeeded(db);
   // books.author：作者署名，老库在此自动补列。
   ensureColumn(db, 'books', 'author', 'TEXT');

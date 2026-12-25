@@ -1,7 +1,12 @@
 import { NextResponse } from 'next/server';
 import { initDb } from '@/lib/db.js';
 import { getBook } from '@/lib/repo.js';
-import { getVolumeEntity, updateVolumeEntity } from '@/lib/volume-entity.js';
+import {
+  getVolumeEntity,
+  normalizeTargetWordCount,
+  updateVolumeEntity,
+  VolumeValidationError,
+} from '@/lib/volume-entity.js';
 
 function parseId(raw: string): number | null {
   const value = Number(raw);
@@ -10,7 +15,10 @@ function parseId(raw: string): number | null {
 }
 
 /**
- * PATCH /api/volumes/[id] —— 更新卷实体（title / summary / seq）。
+ * PATCH /api/volumes/[id] —— 更新卷实体（title / summary / seq / targetWordCount）。
+ *
+ * targetWordCount 口径：可空整数（>= 0）；null 表示清空目标，未传则不动该字段，
+ * 负数 / 小数 / 非数字 / 布尔 / 对象等一律 400 且不落库。
  */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
@@ -30,7 +38,12 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
 
     const body = (await req.json().catch(() => ({}))) as Record<string, unknown>;
-    const patch: { seq?: number | null; title?: string | null; summary?: string | null } = {};
+    const patch: {
+      seq?: number | null;
+      title?: string | null;
+      summary?: string | null;
+      targetWordCount?: number | null;
+    } = {};
     if (body.seq !== undefined) {
       const seq = Number(body.seq);
       if (!Number.isInteger(seq)) {
@@ -50,6 +63,13 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
       }
       patch.summary = body.summary === null ? null : body.summary;
     }
+    if (body.targetWordCount !== undefined) {
+      const normalized = normalizeTargetWordCount(body.targetWordCount);
+      if (!normalized.ok) {
+        return NextResponse.json({ error: normalized.error }, { status: 400 });
+      }
+      patch.targetWordCount = normalized.value;
+    }
 
     const volume = updateVolumeEntity(volumeId, patch);
     if (volume === undefined) {
@@ -57,6 +77,9 @@ export async function PATCH(req: Request, { params }: { params: Promise<{ id: st
     }
     return NextResponse.json({ volume });
   } catch (err) {
+    if (err instanceof VolumeValidationError) {
+      return NextResponse.json({ error: err.message }, { status: 400 });
+    }
     return NextResponse.json(
       { error: err instanceof Error ? err.message : String(err) },
       { status: 500 },

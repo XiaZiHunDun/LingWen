@@ -1,5 +1,9 @@
 /**
- * 卷实体表读写（读前会 sync；写 summary/title 等）。
+ * 卷实体表读写（读前会 sync；写 summary/title/seq/targetWordCount）。
+ *
+ * 行映射：snake_case 列名里只有 book_id / match_key / created_at / updated_at
+ * 会转成 camelCase，其余列（id / seq / title / summary / target_word_count）原样透传，
+ * 因此 `listVolumeEntities` / `getVolumeEntity` 的返回对象带 `target_word_count`。
  */
 
 import { getDb } from './db.js';
@@ -13,6 +17,48 @@ const VOLUME_COLUMN_TO_FIELD = {
   created_at: 'createdAt',
   updated_at: 'updatedAt',
 };
+
+/** 卷目标字数校验失败的统一文案。 */
+export const TARGET_WORD_COUNT_ERROR = 'targetWordCount 必须是非负整数或 null';
+
+/**
+ * 卷目标字数的入参校验错误（供路由层识别并回 400）。
+ */
+export class VolumeValidationError extends Error {
+  /** @param {string} message */
+  constructor(message) {
+    super(message);
+    this.name = 'VolumeValidationError';
+  }
+}
+
+/**
+ * 校验并归一卷目标字数（`volumes.target_word_count`）。
+ *
+ * 口径（与项目其它数值字段一致）：
+ *   - `null` → 清空目标（落库为 NULL）；
+ *   - 非负安全整数（含纯整数字符串，如 `'120000'`）→ 原值；
+ *   - 其余一律非法：负数、小数、NaN / Infinity、布尔、对象、数组、空串、非数字字符串。
+ *
+ * @param {unknown} value 原始入参
+ * @returns {{ ok: true, value: number | null } | { ok: false, error: string }}
+ */
+export function normalizeTargetWordCount(value) {
+  if (value === null) return { ok: true, value: null };
+  /** @type {number} */
+  let parsed;
+  if (typeof value === 'number') {
+    parsed = value;
+  } else if (typeof value === 'string' && /^-?\d+$/.test(value.trim())) {
+    parsed = Number(value.trim());
+  } else {
+    return { ok: false, error: TARGET_WORD_COUNT_ERROR };
+  }
+  if (!Number.isSafeInteger(parsed) || parsed < 0) {
+    return { ok: false, error: TARGET_WORD_COUNT_ERROR };
+  }
+  return { ok: true, value: parsed };
+}
 
 /**
  * @param {Record<string, unknown> | null | undefined} row
@@ -49,7 +95,7 @@ export function listVolumeEntities(bookId) {
 
 /**
  * @param {number} id
- * @param {{ seq?: number | null, title?: string | null, summary?: string | null }} patch
+ * @param {{ seq?: number | null, title?: string | null, summary?: string | null, targetWordCount?: unknown }} patch
  */
 export function updateVolumeEntity(id, patch = {}) {
   const db = getDb();
@@ -71,6 +117,13 @@ export function updateVolumeEntity(id, patch = {}) {
     const summary =
       typeof patch.summary === 'string' && patch.summary.trim() !== '' ? patch.summary.trim() : null;
     values.push(summary);
+  }
+  if (patch.targetWordCount !== undefined) {
+    const normalized = normalizeTargetWordCount(patch.targetWordCount);
+    // 非法值直接校验失败：抛错且不落库（路由层会在更早处回 400）。
+    if (!normalized.ok) throw new VolumeValidationError(normalized.error);
+    assignments.push('target_word_count = ?');
+    values.push(normalized.value);
   }
   if (assignments.length === 0) return current;
   assignments.push("updated_at = datetime('now')");
