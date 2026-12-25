@@ -20,6 +20,9 @@
  *   - 每卷展示「当前字数 / 目标」与进度条（computeVolumeTargetProgress）：无目标（null）只显示当前字数、
  *     不显示目标与进度条；有目标时百分比 = 当前 / 目标，进度条封顶 100%（文字可显示实际百分比），
  *     目标为 0 时避免除零（按 0%）。
+ *   - 每卷可选「状态」（未设置 / planning / writing / finalized）：选项来自 VOLUME_STATUS_OPTIONS，
+ *     当前值取卷实体 status（经 normalizeVolumeStatusValue 归一）；变更即 PATCH /api/volumes/[id]
+ *     传 { status }（选「未设置」传 null），成功后同步本地卷实体与草稿，失败时就地报错并把下拉恢复成已保存值。
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -32,7 +35,10 @@ import {
   formatFinalProgress,
   formatFinalRate,
   formatVolumeLine,
+  normalizeVolumeStatusValue,
+  parseVolumeStatusInput,
   parseVolumeTargetInput,
+  VOLUME_STATUS_OPTIONS,
 } from '../../../../lib/volume-stats.js';
 import { volumeMatchKey } from '../../../../lib/volume-match.js';
 
@@ -53,7 +59,18 @@ type VolumeEntity = {
   matchKey?: string | null;
   /** 卷目标字数（volumes.target_word_count）；null / 缺省 = 未设置目标。 */
   target_word_count?: number | null;
+  /** 卷状态（volumes.status）：'planning' / 'writing' / 'finalized'，null = 未设置。 */
+  status?: string | null;
 };
+
+/** 从卷实体列表生成「状态」下拉草稿：null / 缺省 / 非法值 → ''（未设置）。 */
+function buildStatusDrafts(volumes: VolumeEntity[]): Record<number, string> {
+  const drafts: Record<number, string> = {};
+  for (const row of volumes) {
+    drafts[row.id] = normalizeVolumeStatusValue(row.status);
+  }
+  return drafts;
+}
 
 /** 从卷实体列表生成「目标字数」输入框草稿：null / 缺省 → 空串（表示无目标）。 */
 function buildTargetDrafts(volumes: VolumeEntity[]): Record<number, string> {
@@ -89,6 +106,8 @@ export default function VolumeManagerPage() {
   const [summaryDrafts, setSummaryDrafts] = useState<Record<number, string>>({});
   const [targetDrafts, setTargetDrafts] = useState<Record<number, string>>({});
   const [targetErrors, setTargetErrors] = useState<Record<number, string>>({});
+  const [statusDrafts, setStatusDrafts] = useState<Record<number, string>>({});
+  const [statusErrors, setStatusErrors] = useState<Record<number, string>>({});
   // 同步的在途标记：失焦保存与按钮保存可能连续触发，避免重复 PATCH（state 更新是异步的）。
   const savingTargetRef = useRef(false);
   const [loading, setLoading] = useState(true);
@@ -139,6 +158,7 @@ export default function VolumeManagerPage() {
     }
     setSummaryDrafts(drafts);
     setTargetDrafts(buildTargetDrafts(volumes));
+    setStatusDrafts(buildStatusDrafts(volumes));
   }, [loadChapters, loadVolumeEntities]);
 
   useEffect(() => {
@@ -168,6 +188,7 @@ export default function VolumeManagerPage() {
         }
         setSummaryDrafts(drafts);
         setTargetDrafts(buildTargetDrafts(volumes));
+        setStatusDrafts(buildStatusDrafts(volumes));
       } catch (err) {
         if (!cancelled) setError(toMessage(err));
       } finally {
@@ -314,6 +335,73 @@ export default function VolumeManagerPage() {
     }
   };
 
+  // 保存卷状态：PATCH /api/volumes/[id] 传 status（选「未设置」传 null）。
+  // 下拉选中值先落本地草稿立即回显；非法值在前端拦截不发请求；失败时把草稿恢复成已保存值并就地报错。
+  const saveVolumeStatus = async (volumeId: number, rawValue: string) => {
+    const entity = volumeEntities.find((row) => row.id === volumeId);
+    const currentStatus = normalizeVolumeStatusValue(entity?.status);
+    const parsed = parseVolumeStatusInput(rawValue);
+    if (!parsed.ok) {
+      setStatusDrafts((prev) => ({ ...prev, [volumeId]: currentStatus }));
+      setStatusErrors((prev) => ({ ...prev, [volumeId]: parsed.error }));
+      return;
+    }
+    const nextValue = parsed.value === null ? '' : parsed.value;
+    setStatusDrafts((prev) => ({ ...prev, [volumeId]: nextValue }));
+    // 选中的值与已保存值一致时不发请求
+    if (nextValue === currentStatus) {
+      setStatusErrors((prev) => {
+        if (prev[volumeId] === undefined) return prev;
+        const next = { ...prev };
+        delete next[volumeId];
+        return next;
+      });
+      return;
+    }
+    if (busy) {
+      setStatusDrafts((prev) => ({ ...prev, [volumeId]: currentStatus }));
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setStatusErrors((prev) => {
+      if (prev[volumeId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[volumeId];
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/volumes/${volumeId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ status: parsed.value }),
+      });
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(readError(payload, `保存卷状态失败（${res.status}）`));
+      const updated = (payload as { volume?: VolumeEntity } | null)?.volume;
+      if (updated !== undefined && typeof updated.id === 'number') {
+        setVolumeEntities((prev) =>
+          prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
+        );
+        setStatusDrafts((prev) => ({
+          ...prev,
+          [updated.id]: normalizeVolumeStatusValue(updated.status),
+        }));
+      } else {
+        await refreshData();
+      }
+      setNotice(parsed.value === null ? '已清除卷状态' : `卷状态已保存（${parsed.value}）`);
+    } catch (err) {
+      // 失败（含 400 非法值 / 404 / 网络错误）：下拉恢复成已保存值，并在该卷下方就地报错
+      setStatusDrafts((prev) => ({ ...prev, [volumeId]: currentStatus }));
+      setStatusErrors((prev) => ({ ...prev, [volumeId]: toMessage(err) }));
+      setError(toMessage(err));
+    } finally {
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="workspace volume-manager-panel">
       <div className="toolbar">
@@ -438,6 +526,34 @@ export default function VolumeManagerPage() {
                   </div>
                   {targetErrors[volumeId] === undefined ? null : (
                     <p className="error">{targetErrors[volumeId]}</p>
+                  )}
+                </div>
+              )}
+              {volumeId === undefined ? null : (
+                <div className="volume-manager-status">
+                  <label className="volume-manager-status-label" htmlFor={`vol-status-${volumeId}`}>
+                    状态
+                  </label>
+                  <select
+                    id={`vol-status-${volumeId}`}
+                    className="volume-manager-status-select"
+                    disabled={busy}
+                    value={statusDrafts[volumeId] ?? normalizeVolumeStatusValue(entity?.status)}
+                    onChange={(event) => {
+                      void saveVolumeStatus(volumeId, event.target.value);
+                    }}
+                  >
+                    {VOLUME_STATUS_OPTIONS.map((option) => (
+                      <option
+                        key={option.value === '' ? '__unset__' : option.value}
+                        value={option.value}
+                      >
+                        {option.label}
+                      </option>
+                    ))}
+                  </select>
+                  {statusErrors[volumeId] === undefined ? null : (
+                    <p className="error">{statusErrors[volumeId]}</p>
                   )}
                 </div>
               )}

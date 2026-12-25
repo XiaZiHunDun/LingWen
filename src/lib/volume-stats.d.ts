@@ -110,6 +110,32 @@ export declare function computeVolumeTargetProgress(
   targetWordCount: number | null | undefined,
 ): VolumeTargetProgress;
 
+/** 卷状态可选值（未设置用 '' 表示）。 */
+export type VolumeStatusValue = '' | 'planning' | 'writing' | 'finalized';
+
+/** 卷状态可选值（未设置用 '' 表示）。 */
+export type ParsedVolumeStatus = 'planning' | 'writing' | 'finalized' | null;
+
+/** 卷状态下拉的选项：未设置（''）/ planning / writing / finalized。 */
+export declare const VOLUME_STATUS_OPTIONS: readonly {
+  value: VolumeStatusValue;
+  label: string;
+}[];
+
+/** 卷状态输入校验失败的统一文案。 */
+export declare const VOLUME_STATUS_INPUT_ERROR: string;
+
+/** 归一化卷状态：只认 planning / writing / finalized，其余（含 null / 空串 / 非法值）一律返回 ''。 */
+export declare function normalizeVolumeStatusValue(value: unknown): VolumeStatusValue;
+
+/**
+ * 解析「状态」下拉选中值，得到 PATCH /api/volumes/[id] 的 `status` 字段：
+ * '' / 空白 / null → null（未设置）；planning / writing / finalized → 原值；其余非法。
+ */
+export declare function parseVolumeStatusInput(
+  raw: unknown,
+): { ok: true; value: ParsedVolumeStatus } | { ok: false; error: string };
+
 /** 全书汇总行统计（卷列表汇成一行）。 */
 export interface BookVolumeSummary {
   /** 有章节的卷行数（chapterCount > 0 的行；空卷占位与空书的未分卷占位不计入，空书为 0）。 */

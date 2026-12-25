@@ -289,6 +289,49 @@ export function computeVolumeTargetProgress(wordCount, targetWordCount) {
   };
 }
 
+/** 卷状态下拉的选项（`value: ''` = 未设置，提交给接口时转成 `null`）。 */
+export const VOLUME_STATUS_OPTIONS = [
+  { value: '', label: '未设置' },
+  { value: 'planning', label: 'planning' },
+  { value: 'writing', label: 'writing' },
+  { value: 'finalized', label: 'finalized' },
+];
+
+/** 卷状态输入校验失败的统一文案。 */
+export const VOLUME_STATUS_INPUT_ERROR = '卷状态只能是 planning / writing / finalized 或未设置';
+
+/**
+ * 归一化卷状态（展示 / 下拉选中值用）：只认 planning / writing / finalized（允许首尾空白）。
+ * null / undefined / 空串 / 纯空白 / 其它字符串 / 非字符串一律视为「未设置」，返回 ''。
+ * @param {unknown} value
+ * @returns {'' | 'planning' | 'writing' | 'finalized'}
+ */
+export function normalizeVolumeStatusValue(value) {
+  if (typeof value !== 'string') return '';
+  const text = value.trim();
+  if (text === 'planning' || text === 'writing' || text === 'finalized') return text;
+  return '';
+}
+
+/**
+ * 解析卷管理页「状态」下拉的选中值，转成 PATCH /api/volumes/[id] 的 `status` 请求体字段：
+ *   - '' / 纯空白 / null / undefined → `{ ok: true, value: null }`（未设置 = 清空状态）；
+ *   - 'planning' / 'writing' / 'finalized'（允许首尾空白）→ `{ ok: true, value }`；
+ *   - 其余（'draft' / 大写 / 数字 / 布尔 / 对象 / 数组）→ `{ ok: false, error }`（前端拦截，不发请求）。
+ * @param {unknown} raw 下拉选中值
+ * @returns {{ ok: true, value: 'planning' | 'writing' | 'finalized' | null } | { ok: false, error: string }}
+ */
+export function parseVolumeStatusInput(raw) {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw !== 'string') return { ok: false, error: VOLUME_STATUS_INPUT_ERROR };
+  const text = raw.trim();
+  if (text === '') return { ok: true, value: null };
+  if (text === 'planning' || text === 'writing' || text === 'finalized') {
+    return { ok: true, value: text };
+  }
+  return { ok: false, error: VOLUME_STATUS_INPUT_ERROR };
+}
+
 /**
  * 全书汇总行统计：把卷列表（buildVolumeList 的结果）汇成一个全书汇总对象。
  * - volumeCount：有章节的卷行数（chapterCount > 0 的行；空卷占位、空书的未分卷占位都不计入，故空书为 0 卷）；
