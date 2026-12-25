@@ -75,6 +75,41 @@ export declare function formatFinalRate(
   chapterCount: number | null | undefined,
 ): string;
 
+/** 目标字数输入框校验失败的统一文案（留空 = 无目标）。 */
+export declare const VOLUME_TARGET_INPUT_ERROR: string;
+
+/** 归一化目标字数：只接受非负安全整数（>= 0），其余（含 null / 负数 / 小数 / 字符串）一律 null。 */
+export declare function normalizeVolumeTarget(value: unknown): number | null;
+
+/** 解析「目标字数」输入框草稿：空 = null（无目标），纯非负整数串 = 数字，其余非法。 */
+export declare function parseVolumeTargetInput(
+  raw: unknown,
+): { ok: true; value: number | null } | { ok: false; error: string };
+
+/** 卷目标字数进度（卷管理页用）。 */
+export interface VolumeTargetProgress {
+  /** 是否有目标（target 为 null / 非法时为 false：不显示目标与进度条）。 */
+  hasTarget: boolean;
+  /** 归一化后的当前字数（缺失 / 非法 / 负数按 0 计）。 */
+  wordCount: number;
+  target: number | null;
+  /** 实际百分比（超 100% 时保留实际值，如 120）；无目标时为 null；目标为 0 时为 0（避免除零）。 */
+  percent: number | null;
+  /** 进度条占比：0–100，封顶 100。 */
+  barPercent: number;
+  /** 展示文案：无目标「当前 N 字」；有目标「当前 N / 目标 M 字（P%）」。 */
+  text: string;
+}
+
+/**
+ * 卷目标字数进度：percent = Math.round(wordCount / target * 100)，
+ * barPercent 封顶 100（文字可显示实际百分比），目标为 0 时避免除零按 0% 处理。
+ */
+export declare function computeVolumeTargetProgress(
+  wordCount: number | null | undefined,
+  targetWordCount: number | null | undefined,
+): VolumeTargetProgress;
+
 /** 全书汇总行统计（卷列表汇成一行）。 */
 export interface BookVolumeSummary {
   /** 有章节的卷行数（chapterCount > 0 的行；空卷占位与空书的未分卷占位不计入，空书为 0）。 */

@@ -215,6 +215,80 @@ export function formatFinalRate(finalCount, chapterCount) {
   return `${Math.round((final / total) * 100)}%`;
 }
 
+/** 目标字数输入框校验失败的统一文案（留空 = 无目标）。 */
+export const VOLUME_TARGET_INPUT_ERROR = '目标字数必须是非负整数（留空表示无目标）';
+
+/**
+ * 归一化卷目标字数（展示 / 计算用）：只接受非负安全整数（>= 0）。
+ * null / undefined / 负数 / 小数 / NaN / Infinity / 字符串 / 布尔 / 对象等一律视为「无目标」，返回 null。
+ * @param {unknown} value
+ * @returns {number | null}
+ */
+export function normalizeVolumeTarget(value) {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) return null;
+  return value;
+}
+
+/**
+ * 解析卷管理页「目标字数」输入框的草稿文本：
+ *   - 空 / 纯空白 / null / undefined → `{ ok: true, value: null }`（清空目标 = 无目标）；
+ *   - 纯非负整数串（如 `'120000'` / `' 90000 '`）或非负安全整数 → `{ ok: true, value: number }`；
+ *   - 其余（负数 / 小数 / 非数字字符串 / 超过安全整数 / 布尔 / 对象 / 数组）→ `{ ok: false, error }`。
+ * @param {unknown} raw 输入框草稿
+ * @returns {{ ok: true, value: number | null } | { ok: false, error: string }}
+ */
+export function parseVolumeTargetInput(raw) {
+  if (raw === null || raw === undefined) return { ok: true, value: null };
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && raw >= 0
+      ? { ok: true, value: raw }
+      : { ok: false, error: VOLUME_TARGET_INPUT_ERROR };
+  }
+  if (typeof raw !== 'string') return { ok: false, error: VOLUME_TARGET_INPUT_ERROR };
+  const text = raw.trim();
+  if (text === '') return { ok: true, value: null };
+  if (!/^\d+$/.test(text)) return { ok: false, error: VOLUME_TARGET_INPUT_ERROR };
+  const parsed = Number(text);
+  if (!Number.isSafeInteger(parsed)) return { ok: false, error: VOLUME_TARGET_INPUT_ERROR };
+  return { ok: true, value: parsed };
+}
+
+/**
+ * 卷目标字数进度（卷管理页用）：
+ *   - 无目标（target 为 null / 非法 / 缺失）→ `{ hasTarget: false, wordCount, target: null, percent: null,
+ *     barPercent: 0, text: '当前 N 字' }`：只显示当前字数，不显示目标与进度条；
+ *   - 有目标 → `percent = Math.round(当前字数 / 目标 * 100)`，`barPercent = Math.min(100, percent)`
+ *     （进度条封顶 100%，文字百分比可以是实际值，如 120%）；
+ *     目标为 0 时不做除法（避免除零），按「0%」处理；text 为「当前 N / 目标 M 字（P%）」。
+ * @param {number | null | undefined} wordCount 该卷当前字数
+ * @param {number | null | undefined} targetWordCount 该卷目标字数（null = 无目标）
+ * @returns {{ hasTarget: boolean, wordCount: number, target: number | null, percent: number | null, barPercent: number, text: string }}
+ */
+export function computeVolumeTargetProgress(wordCount, targetWordCount) {
+  const current = safeCount(wordCount);
+  const target = normalizeVolumeTarget(targetWordCount);
+  if (target === null) {
+    return {
+      hasTarget: false,
+      wordCount: current,
+      target: null,
+      percent: null,
+      barPercent: 0,
+      text: `当前 ${current} 字`,
+    };
+  }
+  const percent = target === 0 ? 0 : Math.round((current / target) * 100);
+  const barPercent = percent > 100 ? 100 : percent < 0 ? 0 : percent;
+  return {
+    hasTarget: true,
+    wordCount: current,
+    target,
+    percent,
+    barPercent,
+    text: `当前 ${current} / 目标 ${target} 字（${percent}%）`,
+  };
+}
+
 /**
  * 全书汇总行统计：把卷列表（buildVolumeList 的结果）汇成一个全书汇总对象。
  * - volumeCount：有章节的卷行数（chapterCount > 0 的行；空卷占位、空书的未分卷占位都不计入，故空书为 0 卷）；

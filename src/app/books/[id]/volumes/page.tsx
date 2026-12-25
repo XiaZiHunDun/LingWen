@@ -14,17 +14,25 @@
  *     （formatFinalRate），由 buildBookVolumeSummary(volumeList) 汇出（空书为 0 卷 · 0 章 · 0 字 · 定稿 0/0 章 · 0%）；
  *   - 改名 / 清除卷复用现有接口 PATCH /api/books/[id]/volumes（整书卷重命名，留空=清除卷），
  *     成功后重新拉一次章节，统计立即跟着更新。
+ *   - 每卷可编辑「目标字数」（== volumes.target_word_count）：输入框 + 「保存目标」按钮（失焦也会保存），
+ *     走已有 PATCH /api/volumes/[id] 的 targetWordCount；留空 = 清空为 null（无目标）；
+ *     负数 / 小数 / 非数字等非法输入在前端拦截并就地报错，不请求接口；保存成功后本地状态同步更新；
+ *   - 每卷展示「当前字数 / 目标」与进度条（computeVolumeTargetProgress）：无目标（null）只显示当前字数、
+ *     不显示目标与进度条；有目标时百分比 = 当前 / 目标，进度条封顶 100%（文字可显示实际百分比），
+ *     目标为 0 时避免除零（按 0%）。
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import {
   buildBookVolumeSummary,
   buildVolumeList,
+  computeVolumeTargetProgress,
   formatFinalProgress,
   formatFinalRate,
   formatVolumeLine,
+  parseVolumeTargetInput,
 } from '../../../../lib/volume-stats.js';
 import { volumeMatchKey } from '../../../../lib/volume-match.js';
 
@@ -43,7 +51,18 @@ type VolumeEntity = {
   title?: string | null;
   summary?: string | null;
   matchKey?: string | null;
+  /** 卷目标字数（volumes.target_word_count）；null / 缺省 = 未设置目标。 */
+  target_word_count?: number | null;
 };
+
+/** 从卷实体列表生成「目标字数」输入框草稿：null / 缺省 → 空串（表示无目标）。 */
+function buildTargetDrafts(volumes: VolumeEntity[]): Record<number, string> {
+  const drafts: Record<number, string> = {};
+  for (const row of volumes) {
+    drafts[row.id] = typeof row.target_word_count === 'number' ? String(row.target_word_count) : '';
+  }
+  return drafts;
+}
 
 /** 从错误响应里取 message / error 文案，取不到时用兜底文案。 */
 function readError(payload: unknown, fallback: string): string {
@@ -68,6 +87,10 @@ export default function VolumeManagerPage() {
   const [chapters, setChapters] = useState<ChapterRow[]>([]);
   const [volumeEntities, setVolumeEntities] = useState<VolumeEntity[]>([]);
   const [summaryDrafts, setSummaryDrafts] = useState<Record<number, string>>({});
+  const [targetDrafts, setTargetDrafts] = useState<Record<number, string>>({});
+  const [targetErrors, setTargetErrors] = useState<Record<number, string>>({});
+  // 同步的在途标记：失焦保存与按钮保存可能连续触发，避免重复 PATCH（state 更新是异步的）。
+  const savingTargetRef = useRef(false);
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -115,6 +138,7 @@ export default function VolumeManagerPage() {
       drafts[row.id] = typeof row.summary === 'string' ? row.summary : '';
     }
     setSummaryDrafts(drafts);
+    setTargetDrafts(buildTargetDrafts(volumes));
   }, [loadChapters, loadVolumeEntities]);
 
   useEffect(() => {
@@ -143,6 +167,7 @@ export default function VolumeManagerPage() {
           drafts[row.id] = typeof row.summary === 'string' ? row.summary : '';
         }
         setSummaryDrafts(drafts);
+        setTargetDrafts(buildTargetDrafts(volumes));
       } catch (err) {
         if (!cancelled) setError(toMessage(err));
       } finally {
@@ -224,6 +249,71 @@ export default function VolumeManagerPage() {
     }
   };
 
+  // 保存每卷目标字数：PATCH /api/volumes/[id] 传 targetWordCount（null = 清空目标）。
+  // 非法输入（负数 / 小数 / 非数字）在前端就地报错，不发请求；成功后同步本地卷实体与草稿。
+  const saveVolumeTarget = async (volumeId: number) => {
+    if (busy || savingTargetRef.current) return;
+    const raw = targetDrafts[volumeId] ?? '';
+    const parsed = parseVolumeTargetInput(raw);
+    if (!parsed.ok) {
+      setTargetErrors((prev) => ({ ...prev, [volumeId]: parsed.error }));
+      return;
+    }
+    const entity = volumeEntities.find((row) => row.id === volumeId);
+    const currentTarget =
+      entity !== undefined && typeof entity.target_word_count === 'number'
+        ? entity.target_word_count
+        : null;
+    // 草稿与已保存值一致时不发请求（按钮保存与失焦保存共用，避免重复 PATCH）
+    if (parsed.value === currentTarget) {
+      setTargetErrors((prev) => {
+        if (prev[volumeId] === undefined) return prev;
+        const next = { ...prev };
+        delete next[volumeId];
+        return next;
+      });
+      return;
+    }
+    setBusy(true);
+    savingTargetRef.current = true;
+    setError(null);
+    setNotice(null);
+    setTargetErrors((prev) => {
+      if (prev[volumeId] === undefined) return prev;
+      const next = { ...prev };
+      delete next[volumeId];
+      return next;
+    });
+    try {
+      const res = await fetch(`/api/volumes/${volumeId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ targetWordCount: parsed.value }),
+      });
+      const payload: unknown = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(readError(payload, `保存目标字数失败（${res.status}）`));
+      const updated = (payload as { volume?: VolumeEntity } | null)?.volume;
+      if (updated !== undefined && typeof updated.id === 'number') {
+        setVolumeEntities((prev) =>
+          prev.map((row) => (row.id === updated.id ? { ...row, ...updated } : row)),
+        );
+        setTargetDrafts((prev) => ({
+          ...prev,
+          [updated.id]:
+            typeof updated.target_word_count === 'number' ? String(updated.target_word_count) : '',
+        }));
+      } else {
+        await refreshData();
+      }
+      setNotice(parsed.value === null ? '已清除卷目标字数' : `卷目标字数已保存（${parsed.value} 字）`);
+    } catch (err) {
+      setError(toMessage(err));
+    } finally {
+      savingTargetRef.current = false;
+      setBusy(false);
+    }
+  };
+
   return (
     <div className="workspace volume-manager-panel">
       <div className="toolbar">
@@ -255,6 +345,11 @@ export default function VolumeManagerPage() {
             const entity =
               item.volume === '' ? undefined : entityByMatchKey.get(volumeMatchKey(item.volume));
             const volumeId = entity?.id;
+            // 目标字数进度：无目标只显示当前字数（不显示目标与进度条），有目标显示「当前 / 目标」+ 进度条。
+            const targetProgress = computeVolumeTargetProgress(
+              item.wordCount,
+              entity?.target_word_count ?? null,
+            );
             return (
             <li
               key={item.volume === '' ? '__ungrouped__' : `volume-${item.volume}`}
@@ -297,6 +392,54 @@ export default function VolumeManagerPage() {
                 <p className="muted">空卷：还没有章节（0 章 · 0 字）</p>
               ) : (
                 <p className="muted">{item.chapters.map((row) => row.title ?? `#${row.id}`).join('、')}</p>
+              )}
+              {volumeId === undefined ? null : (
+                <div className="volume-manager-target">
+                  <div className="volume-manager-target-progress">
+                    <span className="volume-manager-target-text">{targetProgress.text}</span>
+                    {targetProgress.hasTarget ? (
+                      <progress
+                        className="volume-manager-target-bar"
+                        max={100}
+                        value={targetProgress.barPercent}
+                      />
+                    ) : null}
+                  </div>
+                  <div className="volume-manager-target-edit">
+                    <label className="volume-manager-target-label" htmlFor={`vol-target-${volumeId}`}>
+                      目标字数
+                    </label>
+                    <input
+                      id={`vol-target-${volumeId}`}
+                      className="volume-manager-target-input"
+                      type="text"
+                      inputMode="numeric"
+                      placeholder="留空表示无目标"
+                      disabled={busy}
+                      value={targetDrafts[volumeId] ?? ''}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        setTargetDrafts((prev) => ({ ...prev, [volumeId]: value }));
+                      }}
+                      onBlur={() => {
+                        void saveVolumeTarget(volumeId);
+                      }}
+                    />
+                    <button
+                      type="button"
+                      className="btn btn-ghost"
+                      disabled={busy}
+                      onClick={() => {
+                        void saveVolumeTarget(volumeId);
+                      }}
+                    >
+                      保存目标
+                    </button>
+                  </div>
+                  {targetErrors[volumeId] === undefined ? null : (
+                    <p className="error">{targetErrors[volumeId]}</p>
+                  )}
+                </div>
               )}
               {volumeId === undefined ? null : (
                 <div className="volume-manager-summary-edit">

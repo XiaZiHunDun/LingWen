@@ -3,14 +3,18 @@ import assert from 'node:assert/strict';
 
 import {
   UNGROUPED_VOLUME_LABEL,
+  VOLUME_TARGET_INPUT_ERROR,
   buildBookVolumeSummary,
   buildVolumeList,
+  computeVolumeTargetProgress,
   formatFinalProgress,
   formatFinalRate,
   formatVolumeLine,
   formatVolumeStat,
   groupChaptersByVolume,
   normalizeVolumeName,
+  normalizeVolumeTarget,
+  parseVolumeTargetInput,
 } from '../src/lib/volume-stats.js';
 
 /** 造一条最简章节（只带分组相关字段）。 */
@@ -458,4 +462,169 @@ test('卷管理面板：顶部全书汇总行与每卷定稿占比（走 buildBo
   assert.match(source, /bookSummary\.finalRate/);
   // 每卷行尾也显示该卷定稿占比
   assert.match(source, /formatFinalRate\(item\.finalCount, item\.chapterCount\)/);
+});
+
+test('normalizeVolumeTarget：只接受非负安全整数，其余（含 null / 负数 / 小数 / 字符串）一律视为无目标', () => {
+  assert.equal(normalizeVolumeTarget(0), 0);
+  assert.equal(normalizeVolumeTarget(90000), 90000);
+  assert.equal(normalizeVolumeTarget(Number.MAX_SAFE_INTEGER), Number.MAX_SAFE_INTEGER);
+  for (const value of [
+    null,
+    undefined,
+    -1,
+    -100,
+    1.5,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    Number.MAX_SAFE_INTEGER + 1,
+    '90000',
+    '',
+    true,
+    {},
+    [],
+  ]) {
+    assert.equal(normalizeVolumeTarget(value), null);
+  }
+});
+
+test('parseVolumeTargetInput：空 / 纯空白 = 清空目标（null）；纯非负整数串 = 数字；其余非法', () => {
+  // 清空目标
+  for (const raw of ['', '   ', '\t\n', null, undefined]) {
+    assert.deepEqual(parseVolumeTargetInput(raw), { ok: true, value: null });
+  }
+  // 合法整数（含前后空白 / 0 / 数字型入参）
+  assert.deepEqual(parseVolumeTargetInput('90000'), { ok: true, value: 90000 });
+  assert.deepEqual(parseVolumeTargetInput('  120000  '), { ok: true, value: 120000 });
+  assert.deepEqual(parseVolumeTargetInput('0'), { ok: true, value: 0 });
+  assert.deepEqual(parseVolumeTargetInput(0), { ok: true, value: 0 });
+  assert.deepEqual(parseVolumeTargetInput(5000), { ok: true, value: 5000 });
+  // 非法值：负数 / 小数 / 非数字字符串 / 科学计数 / 超大整数 / 非字符串非数字
+  for (const raw of [
+    '-1',
+    '-100',
+    -5,
+    '1.5',
+    1.5,
+    '1e5',
+    'abc',
+    '12abc',
+    '一百',
+    '99999999999999999999',
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    true,
+    {},
+    [],
+  ]) {
+    const result = parseVolumeTargetInput(raw);
+    assert.equal(result.ok, false, `应拒绝：${String(raw)}`);
+    assert.equal(result.error, VOLUME_TARGET_INPUT_ERROR);
+  }
+});
+
+test('computeVolumeTargetProgress：无目标（null / 缺失 / 非法）只显示当前字数，不显示目标与进度条', () => {
+  for (const target of [null, undefined, -1, 1.5, Number.NaN, '5000']) {
+    const progress = computeVolumeTargetProgress(1234, target);
+    assert.equal(progress.hasTarget, false);
+    assert.equal(progress.wordCount, 1234);
+    assert.equal(progress.target, null);
+    assert.equal(progress.percent, null);
+    // barPercent 为 0（页面据 hasTarget 不渲染进度条）
+    assert.equal(progress.barPercent, 0);
+    assert.equal(progress.text, '当前 1234 字');
+  }
+  // 当前字数缺失 / 非法按 0 计
+  const empty = computeVolumeTargetProgress(null, null);
+  assert.equal(empty.hasTarget, false);
+  assert.equal(empty.wordCount, 0);
+  assert.equal(empty.text, '当前 0 字');
+});
+
+test('computeVolumeTargetProgress：有目标时百分比 = 当前 / 目标（四舍五入），文案显示「当前 N / 目标 M 字（P%）」', () => {
+  const half = computeVolumeTargetProgress(2500, 5000);
+  assert.deepEqual(half, {
+    hasTarget: true,
+    wordCount: 2500,
+    target: 5000,
+    percent: 50,
+    barPercent: 50,
+    text: '当前 2500 / 目标 5000 字（50%）',
+  });
+  // 未达目标 / 四舍五入取整
+  assert.equal(computeVolumeTargetProgress(1, 3).percent, 33);
+  assert.equal(computeVolumeTargetProgress(2, 3).percent, 67);
+  // 刚好完成 / 空卷
+  const done = computeVolumeTargetProgress(5000, 5000);
+  assert.equal(done.percent, 100);
+  assert.equal(done.barPercent, 100);
+  assert.equal(done.text, '当前 5000 / 目标 5000 字（100%）');
+  const zero = computeVolumeTargetProgress(0, 8000);
+  assert.equal(zero.hasTarget, true);
+  assert.equal(zero.percent, 0);
+  assert.equal(zero.barPercent, 0);
+  assert.equal(zero.text, '当前 0 / 目标 8000 字（0%）');
+});
+
+test('computeVolumeTargetProgress：超过 100% 时进度条封顶 100%，文字仍显示实际百分比（如 120%）', () => {
+  const over = computeVolumeTargetProgress(6000, 5000);
+  assert.equal(over.hasTarget, true);
+  assert.equal(over.percent, 120);
+  assert.equal(over.barPercent, 100);
+  assert.equal(over.text, '当前 6000 / 目标 5000 字（120%）');
+  const double = computeVolumeTargetProgress(1000, 100);
+  assert.equal(double.percent, 1000);
+  assert.equal(double.barPercent, 100);
+  assert.equal(double.text, '当前 1000 / 目标 100 字（1000%）');
+  // 当前字数正好超过 100% 一点（6001 / 5000 = 120.02 → 120%）
+  const slight = computeVolumeTargetProgress(6001, 5000);
+  assert.equal(slight.percent, 120);
+  assert.equal(slight.barPercent, 100);
+});
+
+test('computeVolumeTargetProgress：目标为 0 时不做除法（避免除零），按 0% 处理', () => {
+  for (const current of [0, 1, 12345]) {
+    const progress = computeVolumeTargetProgress(current, 0);
+    assert.equal(progress.hasTarget, true);
+    assert.equal(progress.target, 0);
+    assert.equal(progress.percent, 0);
+    assert.equal(progress.barPercent, 0);
+    assert.equal(progress.text, `当前 ${current} / 目标 0 字（0%）`);
+    assert.ok(Number.isFinite(progress.percent));
+  }
+});
+
+test('computeVolumeTargetProgress：当前字数缺失 / 非法按 0 计（不抛错、不出现 NaN）', () => {
+  for (const current of [null, undefined, -10, Number.NaN, Number.POSITIVE_INFINITY, '100']) {
+    const progress = computeVolumeTargetProgress(current, 5000);
+    assert.equal(progress.wordCount, 0);
+    assert.equal(progress.percent, 0);
+    assert.equal(progress.barPercent, 0);
+    assert.equal(progress.text, '当前 0 / 目标 5000 字（0%）');
+  }
+});
+
+test('卷管理面板：每卷目标字数输入框 + 保存 + 进度展示（走 computeVolumeTargetProgress / parseVolumeTargetInput）', async () => {
+  const { readFileSync } = await import('node:fs');
+  const source = readFileSync(new URL('../src/app/books/[id]/volumes/page.tsx', import.meta.url), 'utf8');
+  // 纯函数接入
+  assert.match(source, /computeVolumeTargetProgress/);
+  assert.match(source, /parseVolumeTargetInput/);
+  // 卷实体类型带 target_word_count（GET 返回的字段）
+  assert.match(source, /target_word_count/);
+  // 保存走已有 PATCH /api/volumes/[id] 的 targetWordCount
+  assert.match(source, /\/api\/volumes\/\$\{volumeId\}/);
+  assert.match(source, /targetWordCount: parsed\.value/);
+  // 输入框 + 保存按钮 + 失焦保存 + 就地错误
+  assert.match(source, /目标字数/);
+  assert.match(source, /保存目标/);
+  assert.match(source, /onBlur=/);
+  assert.match(source, /targetErrors\[volumeId\]/);
+  // 无目标时不渲染进度条，有目标才渲染 <progress max={100} value={barPercent}>
+  assert.match(source, /targetProgress\.hasTarget \? \(/);
+  assert.match(source, /max=\{100\}/);
+  assert.match(source, /value=\{targetProgress\.barPercent\}/);
+  // 保存成功后同步本地状态（卷实体 + 草稿）
+  assert.match(source, /setVolumeEntities\(\(prev\) =>/);
+  assert.match(source, /setTargetDrafts/);
 });
